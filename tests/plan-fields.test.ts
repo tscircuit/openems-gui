@@ -29,10 +29,13 @@ test("rejects missing pads, out-of-band samples and unspecified bounds", () => {
 test("auto selects nearby parallel passives, reports possible cuts and respects board edges", () => {
   const auto = planFields(model, { ...job, region: "auto" })
   expect(auto.selection!.passives).toEqual([])
-  expect(auto.selection!.possibleCutNets).toContain("N1")
+  expect(auto.selection!.protectedNets).toEqual(["N1", "N2"])
+  expect(auto.selection!.possibleCutNets).not.toContain("N1")
+  expect(auto.selection!.possibleCutNets).not.toContain("N2")
   expect(auto.stats!.cells).toBeLessThan(planFields(model, job).stats!.cells)
   const wide = planFields(model, { ...job, region: "auto", paddingMm: 100 })
-  expect(wide.stats!.region).toEqual(planFields(model, job).stats!.region)
+  expect(wide.selection!.fullBoard).toBe(true)
+  expect(wide.input).toEqual(planFields(model, job).input)
   const ends = { ...job, pads: ["P1.pin1", "P2.pin1"] as [string,string], region: "auto" as const }
   expect(planFields(model, ends).selection!.passives).toEqual([])
   expect(planFields(model, { ...ends, passiveRadiusMm: 11 }).selection!.passives).toEqual(["L1"])

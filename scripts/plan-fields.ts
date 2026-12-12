@@ -19,8 +19,7 @@ interface FieldJob {
   timestepFactor?: number
 }
 
-// Keep both source footprints and nearby shunt components. Following an entire
-// power or ground net would usually pick the whole board.
+// Include the complete feed and reference, even when that requires the whole board.
 function selectRegion(model: PcbModel, a: Pad, b: Pad, { paddingMm = 2, passiveRadiusMm = 5 }: FieldJob) {
   if (![paddingMm, passiveRadiusMm].every(n => Number.isFinite(n) && n >= 0))
     throw new Error("Padding and passive radius must be non-negative distances in mm")
@@ -41,19 +40,26 @@ function selectRegion(model: PcbModel, a: Pad, b: Pad, { paddingMm = 2, passiveR
   for (const pad of model.pads) {
     if (pad.componentId && owners.has(pad.componentId)) box = unionBBox(box, pad.bbox)
   }
-  const region = {
+  const protectedNets = [a.net, b.net].filter((n): n is string => !!n)
+  // Unlabelled conductors may also carry the return current.
+  for (const c of model.copper)
+    if (!c.net || protectedNets.includes(c.net)) box = unionBBox(box, c.bbox)
+  const { minX, minY, maxX, maxY } = model.board
+  const board = { minX, minY, maxX, maxY }
+  const region = protectedNets.length !== 2 ? board : {
     minX: Math.max(model.board.minX, box.minX - paddingMm),
     maxX: Math.min(model.board.maxX, box.maxX + paddingMm),
     minY: Math.max(model.board.minY, box.minY - paddingMm),
     maxY: Math.min(model.board.maxY, box.maxY + paddingMm),
   }
+  const fullBoard = region.minX === minX && region.minY === minY && region.maxX === maxX && region.maxY === maxY
   const possibleCutNets = new Set<string>()
-  for (const { bbox, net, kind } of model.copper) {
-    if (kind !== "trace" || !bboxIntersects(bbox, region)) continue
+  for (const { bbox, net } of model.copper) {
+    if (fullBoard || !bboxIntersects(bbox, region)) continue
     if (bbox.minX < region.minX || bbox.maxX > region.maxX || bbox.minY < region.minY || bbox.maxY > region.maxY)
       possibleCutNets.add(net ?? "(unknown)")
   }
-  return { region, paddingMm, passiveRadiusMm, passives, possibleCutNets: [...possibleCutNets].sort() }
+  return { region, fullBoard, protectedNets, paddingMm, passiveRadiusMm, passives, possibleCutNets: [...possibleCutNets].sort() }
 }
 
 export function planFields(model: PcbModel, job: FieldJob) {
@@ -78,7 +84,7 @@ export function planFields(model: PcbModel, job: FieldJob) {
   const selection = region === "auto" ? selectRegion(model, a, b, job) : undefined
   const config = defaultConfig(model)
   const result = buildSimulation(model, {
-    ...config, snapPassives: job.snapPassives, region: region === "auto" ? selection!.region : region, meshRes, fStartGHz: 0, fStopGHz, maxTimesteps, threads,
+    ...config, snapPassives: job.snapPassives, region: region === "auto" ? (selection!.fullBoard ? null : selection!.region) : region, meshRes, fStartGHz: 0, fStopGHz, maxTimesteps, threads,
     fields: { ...config.fields, frequency: true, freqsGHz },
     ports: [{ kind: "lateral", name: pads.join(" to "), id: "1", padA: a.id, padB: b.id, impedance, excite: true }],
   })
