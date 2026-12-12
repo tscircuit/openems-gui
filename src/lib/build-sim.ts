@@ -97,7 +97,8 @@ export const copperAt = (model: PcbModel, config: Pick<SimConfig, "groundPlaneLa
 export const layerZMap = (model: PcbModel, thickness: number): Record<string, number> => {
   const z: Record<string, number> = {}
   model.layers.forEach((l, i) => {
-    z[l] = model.layers.length > 1 ? thickness * (1 - i / (model.layers.length - 1)) : thickness
+    // Match the six-decimal grid exported to CSXCAD so zero-thickness sheets land on a mesh line.
+    z[l] = +(thickness * (1 - i / Math.max(1, model.layers.length - 1))).toFixed(6)
   })
   return z
 }
