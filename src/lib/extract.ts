@@ -49,6 +49,9 @@ export const parseValue = (v: unknown): number => {
   return Number(m[1]) * (m[2] ? SI[m[2]] : 1)
 }
 
+export const isBeadRating = (value: unknown) =>
+  typeof value === "string" && /(?:ohms?|Ω)\s*@/i.test(value)
+
 /** Unwraps the common containers a "circuit json file" shows up in. */
 export const normalizeCircuitJson = (data: unknown): El[] => {
   if (Array.isArray(data)) return data as El[]
@@ -332,6 +335,10 @@ export const extractPcbModel = (circuitJson: El[]): PcbModel => {
       const l = parseValue(sc.inductance)
       if (sc.ftype === "simple_resistor" && r >= 0) info.passive = { kind: "R", value: r, display: fmtValue(r, "Ω") }
       else if (sc.ftype === "simple_capacitor" && c > 0) info.passive = { kind: "C", value: c, display: fmtValue(c, "F") }
+      else if (sc.ftype === "simple_inductor" && l > 0 && isBeadRating(sc.inductance)) {
+        warnings.push(`${info.name}: treating ${sc.inductance} as a constant ${l} Ω resistor. Ferrite frequency dependence is omitted.`)
+        info.passive = { kind: "R", value: l, display: fmtValue(l, "Ω") }
+      }
       else if (sc.ftype === "simple_inductor" && l > 0) info.passive = { kind: "L", value: l, display: fmtValue(l, "H") }
     }
     components.push(info)

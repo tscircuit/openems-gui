@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { join } from "node:path"
 import { buildSimulation, defaultConfig, lateralGeom } from "../src/lib/build-sim"
 import { EXAMPLES } from "../src/lib/examples"
-import { extractPcbModel, normalizeCircuitJson, parseValue } from "../src/lib/extract"
+import { extractPcbModel, isBeadRating, normalizeCircuitJson, parseValue } from "../src/lib/extract"
 import { clipPolygonToRect, decomposeWithHoles, polygonArea, rectPoly, stadiumPoly } from "../src/lib/geom"
 import { fillMesh, mergeLines } from "../src/lib/mesh"
 
@@ -147,4 +147,11 @@ describe("simulation build", () => {
     expect(one.errors).toEqual([])
     expect(Math.max(...one.input!.polygons.flatMap((p) => p.points.map((q) => q[0])))).toBeLessThanOrEqual(0)
   })
+})
+
+test("recognizes ferrite impedance strings preserved by older Circuit JSON builds", () => {
+  expect(isBeadRating("600ohm@100MHz")).toBe(true)
+  expect(isBeadRating("600 Ω @ 100 MHz")).toBe(true)
+  expect(isBeadRating("8.2nH")).toBe(false)
+  expect(isBeadRating(600)).toBe(false)
 })

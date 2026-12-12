@@ -191,3 +191,26 @@ The app is MIT licensed. openEMS itself is GPL-3.0 (CSXCAD and fparser LGPL-3.0)
 separate program, and the downloadable engine bundles are built from unmodified upstream sources by
 `engine/build-engine.sh` (each bundle carries a `NOTICE.txt` with the exact versions and source links).
 `engine/run_sim.py`, which imports the openEMS Python modules, may also be used under GPL-3.0-or-later.
+
+### Headless near-field jobs
+
+Use the same geometry, mesh and Python runner as the desktop app. Save this as `job.json` for the bundled low-pass example.
+
+```json
+{
+  "pads": ["L1.pin1", "L1.pin2"], "impedance": 50,
+  "region": null, "meshRes": 0.2, "fStopGHz": 6,
+  "freqsGHz": [0.1, 1], "maxTimesteps": 50000
+}
+```
+
+```sh
+bun scripts/plan-fields.ts examples/lc-lowpass.circuit.json job.json run
+"$OPENEMS_PYTHON" engine/run_sim.py run
+```
+
+Set OPENEMS_PYTHON to the engine's Python executable. Inspect `plan.json` before solving. A null region keeps the whole board. Supply a rectangle with minX, minY, maxX and maxY in board mm to clip the geometry. Cuts leave traces open and can change return paths. The lateral port replaces any passive between the selected pads. The Gaussian excitation spans DC to fStopGHz. Inspect the solver log for unresolved copper and insufficient decay before interpreting the E/H volumes in `results.json` and the accompanying binary files. These are driven responses, not absolute product emissions.
+
+Use `"region": "auto"` to derive a rectangle from the pad bounds of both source components. The planner also includes both pads of two-terminal passives across the same pair of nets when either terminal lies within `passiveRadiusMm` (default 5 mm) of its corresponding source pad. It expands the result by `paddingMm` (default 2 mm) on each side and clips it to the board. Without net labels only the source footprints determine the bounds. Inspect `selection.passives` and `selection.possibleCutNets` in plan.json. Trace bounding boxes flag possible cuts conservatively. This does not verify return continuity through pours or establish convergence.
+
+For boards where closely spaced passive terminals force a tiny timestep, try `"snapPassives": true`. This merges nearby grid lines, preserves excitation positions and moves lumped endpoints to mesh nodes inside the pads. Planning fails if either endpoint misses its pad. `"timestepFactor": 0.8` scales the solver's timestep down for stability. Neither setting guarantees convergence. A bead rating such as `600ohm@100MHz` preserved as text in Circuit JSON is approximated by a constant resistance with a warning. Numeric inductances have no such metadata and are treated as henries.
