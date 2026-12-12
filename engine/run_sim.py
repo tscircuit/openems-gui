@@ -296,6 +296,10 @@ def mesh_only(job_dir, sim, capabilities):
     t0 = time.time()
     FDTD.Run(sim_path, cleanup=True, setup_only=True, debug_PEC=True, verbose=1)
     seconds = time.time() - t0
+    export_pec(job_dir, sim_path, sim, seconds)
+
+
+def export_pec(job_dir, sim_path, sim, seconds):
     info = {"seconds": seconds, "points": 0, "edges": 0}
     vtp = os.path.join(sim_path, "PEC_dump.vtp")
     if os.path.exists(vtp):
@@ -353,7 +357,11 @@ def main():
         kw = {}
         if sim.get("threads", 0) > 0:
             kw["numThreads"] = int(sim["threads"])
+        if sim.get("verifyConnectivity"):
+            kw["debug_PEC"] = True
         FDTD.Run(sim_path, cleanup=True, **kw)
+        if sim.get("verifyConnectivity"):
+            export_pec(job_dir, sim_path, sim, time.time() - t0)
         seconds = time.time() - t0
 
         for port, pdef in zip(ports, sim["ports"]):
