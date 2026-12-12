@@ -102,6 +102,7 @@ export interface SimConfig {
   endCriteriaDb: number
   maxTimesteps: number
   modelPassives: boolean
+  snapPassives?: boolean
   ports: PortDef[]
   nf2ff: { enabled: boolean; freqGHz: number }
   fields: FieldDumpConfig
@@ -162,6 +163,7 @@ export interface SimInput {
   freq_points: number
   end_criteria_db: number
   max_timesteps: number
+  timestep_factor?: number
   boundaries: [Boundary, Boundary, Boundary, Boundary, Boundary, Boundary]
   mesh: { x: number[]; y: number[]; z: number[] }
   substrate: { epsilon: number; kappa: number; start: [number, number, number]; stop: [number, number, number] }

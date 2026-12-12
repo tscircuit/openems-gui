@@ -260,6 +260,7 @@ export const buildSimulation = (model: PcbModel, config: SimConfig): BuildResult
 
   // ---- lumped passives --------------------------------------------------
   const lumped: SimLumped[] = []
+  const terminals: [Pad, Pad][] = []
   if (config.modelPassives) {
     for (const comp of model.components) {
       if (!comp.passive || comp.padIds.length !== 2) continue
@@ -298,6 +299,7 @@ export const buildSimulation = (model: PcbModel, config: SimConfig): BuildResult
         continue
       }
       const z = zOf[layer]
+      terminals.push([a, b])
       lumped.push({ name: comp.name, kind: comp.passive.kind, value: comp.passive.value, start: [...g.start, z], stop: [...g.stop, z], direction: g.direction })
       addLateralLines(g)
     }
@@ -342,8 +344,45 @@ export const buildSimulation = (model: PcbModel, config: SimConfig): BuildResult
     )
     return fillMesh(fixed, (x) => (x < rLo || x > rHi ? marginMaxXY : x >= fLo && x <= fHi ? res : subMax))
   }
-  const meshX = axis(xs, box.minX, box.maxX, region.minX, region.maxX, fine.minX, fine.maxX)
-  const meshY = axis(ys, box.minY, box.maxY, region.minY, region.maxY, fine.minY, fine.maxY)
+  let meshX = axis(xs, box.minX, box.maxX, region.minX, region.maxX, fine.minX, fine.maxX)
+  let meshY = axis(ys, box.minY, box.maxY, region.minY, region.maxY, fine.minY, fine.maxY)
+
+  if (config.snapPassives) {
+    // Nearby component edges can produce extremely short timesteps. Keep
+    // excitation coordinates exact and move passive ends inside their pads.
+    const compact = (axis: "x" | "y", i: 0 | 1, lines: number[], lo: number, hi: number) => {
+      const fixed = mergeLines([
+        ...lines.map(pos => ({ pos: +pos.toFixed(6), priority: 1 })),
+        ...vias.map(v => ({ pos: v[axis], priority: 2 })),
+        ...ports.flatMap(p => [p.start, p.stop].map(end => ({ pos: end[i], priority: 3 }))),
+      ], res * 0.5)
+      return fillMesh(fixed, x => x < lo || x > hi ? marginMaxXY : res).map(x => +x.toFixed(6))
+    }
+    meshX = compact("x", 0, meshX, region.minX, region.maxX)
+    meshY = compact("y", 1, meshY, region.minY, region.maxY)
+    lumped.forEach((el, index) => {
+      for (const i of [0, 1] as const) {
+        const grid = i === 0 ? meshX : meshY
+        const a = el.start[i], b = el.stop[i]
+        if (a === b) {
+          el.start[i] = el.stop[i] = grid.reduce((p, x) => Math.abs(x - a) < Math.abs(p - a) ? x : p)
+        } else {
+          const left = grid.findLast(x => x < Math.min(a, b) - 1e-6)
+          const right = grid.find(x => x > Math.max(a, b) + 1e-6)
+          if (left === undefined || right === undefined) {
+            errors.push(`${el.name}: no mesh line inside terminal pad.`)
+            return
+          }
+          el.start[i] = a < b ? left : right
+          el.stop[i] = a < b ? right : left
+        }
+      }
+      const [a, b] = terminals[index]
+      if (!pointInPolygon({ x: el.start[0], y: el.start[1] }, a.polygon) ||
+          !pointInPolygon({ x: el.stop[0], y: el.stop[1] }, b.polygon))
+        errors.push(`${el.name}: snapped terminal outside pad. Refine mesh or disable snapPassives.`)
+    })
+  }
 
   const layerZs = Array.from(new Set(model.layers.map((l) => zOf[l]))).sort((a, b) => a - b)
   const zFixed: number[] = [box.minZ, box.maxZ]

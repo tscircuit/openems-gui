@@ -88,7 +88,11 @@ def build(sim, excite_port, capabilities):
     f0 = 0.5 * (f_start + f_stop)
     fc = 0.5 * (f_stop - f_start)
 
-    FDTD = openEMS(NrTS=int(sim["max_timesteps"]), EndCriteria=10 ** (sim["end_criteria_db"] / 10.0))
+    FDTD = openEMS(
+        NrTS=int(sim["max_timesteps"]),
+        EndCriteria=10 ** (sim["end_criteria_db"] / 10.0),
+        TimeStepFactor=sim.get("timestep_factor", 1.0),
+    )
     FDTD.SetGaussExcite(f0, fc)
     FDTD.SetBoundaryCond(sim["boundaries"])
 

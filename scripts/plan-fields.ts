@@ -15,6 +15,8 @@ interface FieldJob {
   freqsGHz: number[]
   maxTimesteps: number
   threads?: number
+  snapPassives?: boolean
+  timestepFactor?: number
 }
 
 // Keep both source footprints and nearby shunt components. Following an entire
@@ -71,14 +73,20 @@ export function planFields(model: PcbModel, job: FieldJob) {
     return matches[0]
   })
   if (a.id === b.id || (a.net && a.net === b.net)) throw new Error("Source pads must be on different nets")
+  if (job.timestepFactor !== undefined && !(Number.isFinite(job.timestepFactor) && job.timestepFactor > 0 && job.timestepFactor <= 1))
+    throw new Error("Timestep factor must be positive and at most one")
   const selection = region === "auto" ? selectRegion(model, a, b, job) : undefined
   const config = defaultConfig(model)
   const result = buildSimulation(model, {
-    ...config, region: region === "auto" ? selection!.region : region, meshRes, fStartGHz: 0, fStopGHz, maxTimesteps, threads,
+    ...config, snapPassives: job.snapPassives, region: region === "auto" ? selection!.region : region, meshRes, fStartGHz: 0, fStopGHz, maxTimesteps, threads,
     fields: { ...config.fields, frequency: true, freqsGHz },
     ports: [{ kind: "lateral", name: pads.join(" to "), id: "1", padA: a.id, padB: b.id, impedance, excite: true }],
   })
   if (!result.input) throw new Error(result.errors.join("\n"))
+  if (job.timestepFactor !== undefined) {
+    result.input.timestep_factor = job.timestepFactor
+    if (result.stats) result.stats.estTimestepPs *= job.timestepFactor
+  }
   return { selection, input: result.input, stats: result.stats, warnings: [...model.warnings, ...result.warnings] }
 }
 

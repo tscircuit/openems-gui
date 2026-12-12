@@ -38,3 +38,18 @@ test("auto selects nearby parallel passives, reports possible cuts and respects 
   expect(planFields(model, { ...ends, passiveRadiusMm: 11 }).selection!.passives).toEqual(["L1"])
   expect(() => planFields(model, { ...ends, paddingMm: -1 })).toThrow("non-negative")
 })
+
+test("terminal snapping keeps the excitation and lands lumped elements on grid lines", () => {
+  const base = planFields(model, job)
+  const { input } = planFields(model, { ...job, snapPassives: true, timestepFactor: 0.8 })
+  expect(input.timestep_factor).toBe(0.8)
+  expect(input.ports).toEqual(base.input.ports)
+  expect(input.lumped.length).toBeGreaterThan(0)
+  for (const el of input.lumped) {
+    for (const [x, y] of [el.start, el.stop]) {
+      expect(input.mesh.x).toContain(x)
+      expect(input.mesh.y).toContain(y)
+    }
+  }
+  expect(() => planFields(model, { ...job, timestepFactor: 1.5 })).toThrow("Timestep factor")
+})
