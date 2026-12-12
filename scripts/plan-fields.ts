@@ -1,18 +1,57 @@
 import { join } from "node:path"
 import { buildSimulation, defaultConfig } from "../src/lib/build-sim"
 import { extractPcbModel, normalizeCircuitJson } from "../src/lib/extract"
-import type { BBox } from "../src/lib/geom"
-import type { PcbModel } from "../src/lib/types"
+import { type BBox, bboxIntersects, unionBBox } from "../src/lib/geom"
+import type { Pad, PcbModel } from "../src/lib/types"
 
 interface FieldJob {
   pads: [string, string]
   impedance: number
-  region: BBox | null
+  region: BBox | null | "auto"
+  paddingMm?: number
+  passiveRadiusMm?: number
   meshRes: number
   fStopGHz: number
   freqsGHz: number[]
   maxTimesteps: number
   threads?: number
+}
+
+// Keep both source footprints and nearby shunt components. Following an entire
+// power or ground net would usually pick the whole board.
+function selectRegion(model: PcbModel, a: Pad, b: Pad, { paddingMm = 2, passiveRadiusMm = 5 }: FieldJob) {
+  if (![paddingMm, passiveRadiusMm].every(n => Number.isFinite(n) && n >= 0))
+    throw new Error("Padding and passive radius must be non-negative distances in mm")
+  const owners = new Set([a.componentId, b.componentId].filter(Boolean))
+  const pads = new Map(model.pads.map(p => [p.id, p]))
+  const passives: string[] = []
+  for (const c of model.components) {
+    if (!a.net || !b.net || owners.has(c.id) || !c.passive || c.padIds.length !== 2) continue
+    const pair = c.padIds.map(id => pads.get(id))
+    const feed = pair.find(p => p?.net === a.net)
+    const ref = pair.find(p => p?.net === b.net)
+    if (!feed || !ref) continue
+    if (Math.min(Math.hypot(feed.x - a.x, feed.y - a.y), Math.hypot(ref.x - b.x, ref.y - b.y)) > passiveRadiusMm) continue
+    owners.add(c.id)
+    passives.push(c.name)
+  }
+  let box = unionBBox(a.bbox, b.bbox)
+  for (const pad of model.pads) {
+    if (pad.componentId && owners.has(pad.componentId)) box = unionBBox(box, pad.bbox)
+  }
+  const region = {
+    minX: Math.max(model.board.minX, box.minX - paddingMm),
+    maxX: Math.min(model.board.maxX, box.maxX + paddingMm),
+    minY: Math.max(model.board.minY, box.minY - paddingMm),
+    maxY: Math.min(model.board.maxY, box.maxY + paddingMm),
+  }
+  const possibleCutNets = new Set<string>()
+  for (const { bbox, net, kind } of model.copper) {
+    if (kind !== "trace" || !bboxIntersects(bbox, region)) continue
+    if (bbox.minX < region.minX || bbox.maxX > region.maxX || bbox.minY < region.minY || bbox.maxY > region.maxY)
+      possibleCutNets.add(net ?? "(unknown)")
+  }
+  return { region, paddingMm, passiveRadiusMm, passives, possibleCutNets: [...possibleCutNets].sort() }
 }
 
 export function planFields(model: PcbModel, job: FieldJob) {
@@ -23,7 +62,7 @@ export function planFields(model: PcbModel, job: FieldJob) {
   if (!Array.isArray(freqsGHz) || !freqsGHz.length || freqsGHz.length > 3 ||
       freqsGHz.some(f => !Number.isFinite(f) || f <= 0 || f > fStopGHz))
     throw new Error("Provide one to three positive field frequencies within the excitation band")
-  if (region !== null && (!region || ![region.minX, region.maxX, region.minY, region.maxY].every(Number.isFinite)))
+  if (region !== "auto" && region !== null && (!region || ![region.minX, region.maxX, region.minY, region.maxY].every(Number.isFinite)))
     throw new Error("Specify region bounds in mm or null for the full board")
   if (!Array.isArray(pads) || pads.length !== 2) throw new Error("Specify two pad labels")
   const [a, b] = pads.map(label => {
@@ -32,14 +71,15 @@ export function planFields(model: PcbModel, job: FieldJob) {
     return matches[0]
   })
   if (a.id === b.id || (a.net && a.net === b.net)) throw new Error("Source pads must be on different nets")
+  const selection = region === "auto" ? selectRegion(model, a, b, job) : undefined
   const config = defaultConfig(model)
   const result = buildSimulation(model, {
-    ...config, region, meshRes, fStartGHz: 0, fStopGHz, maxTimesteps, threads,
+    ...config, region: region === "auto" ? selection!.region : region, meshRes, fStartGHz: 0, fStopGHz, maxTimesteps, threads,
     fields: { ...config.fields, frequency: true, freqsGHz },
     ports: [{ kind: "lateral", name: pads.join(" to "), id: "1", padA: a.id, padB: b.id, impedance, excite: true }],
   })
   if (!result.input) throw new Error(result.errors.join("\n"))
-  return { input: result.input, stats: result.stats, warnings: [...model.warnings, ...result.warnings] }
+  return { selection, input: result.input, stats: result.stats, warnings: [...model.warnings, ...result.warnings] }
 }
 
 if (import.meta.main) {
