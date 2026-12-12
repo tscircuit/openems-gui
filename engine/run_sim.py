@@ -30,7 +30,8 @@ def emit(event, **data):
 
 def cplx(a):
     a = np.asarray(a, dtype=complex)
-    a = np.where(np.isfinite(a), a, 0)
+    if not np.isfinite(a).all():
+        raise ValueError("Non-finite port response. Check excitation, mesh and timestep.")
     return {"re": [float(v) for v in a.real], "im": [float(v) for v in a.imag]}
 
 
@@ -201,7 +202,10 @@ def convert_dump(h5_path, dump, out_path, unit):
                 frames.append({"t": float(np.atleast_1d(td[n].attrs["time"])[0])})
             components = 3
     data = np.stack(blocks).astype(np.float32)  # (frame, component, x, y, z)
-    data = np.where(np.isfinite(data), data, 0)
+    if data.shape[1:] != (components, *(len(axis) for axis in axes)):
+        raise ValueError("Field dimensions do not match the mesh")
+    if not np.isfinite(data).all():
+        raise ValueError("Non-finite field samples. Check mesh and timestep.")
     data = data.transpose(0, 1, 4, 3, 2)  # -> (frame, component, z, y, x)
     peak = float(np.max(np.abs(data)))
     scale = peak / 32767.0 if peak > 0 else 1.0
