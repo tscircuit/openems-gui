@@ -1,3 +1,4 @@
+import { joinStrips } from "../src/lib/join-strips"
 import { join } from "node:path"
 import { buildSimulation, defaultConfig } from "../src/lib/build-sim"
 import { extractPcbModel, normalizeCircuitJson } from "../src/lib/extract"
@@ -15,6 +16,8 @@ interface FieldJob {
   freqsGHz: number[]
   maxTimesteps: number
   threads?: number
+  verifyConnectivity?: boolean
+  uniformXY?: boolean
   snapPassives?: boolean
   timestepFactor?: number
 }
@@ -84,11 +87,19 @@ export function planFields(model: PcbModel, job: FieldJob) {
   const selection = region === "auto" ? selectRegion(model, a, b, job) : undefined
   const config = defaultConfig(model)
   const result = buildSimulation(model, {
-    ...config, snapPassives: job.snapPassives, region: region === "auto" ? (selection!.fullBoard ? null : selection!.region) : region, meshRes, fStartGHz: 0, fStopGHz, maxTimesteps, threads,
+    ...config, uniformXY: job.uniformXY, snapPassives: job.snapPassives, region: region === "auto" ? (selection!.fullBoard ? null : selection!.region) : region, meshRes, fStartGHz: 0, fStopGHz, maxTimesteps, threads,
     fields: { ...config.fields, frequency: true, freqsGHz },
     ports: [{ kind: "lateral", name: pads.join(" to "), id: "1", padA: a.id, padB: b.id, impedance, excite: true }],
   })
   if (!result.input) throw new Error(result.errors.join("\n"))
+  if (job.uniformXY) {
+    result.input.polygons = joinStrips(result.input.polygons)
+    if (result.stats) result.stats.polygons = result.input.polygons.length
+  }
+  if (job.verifyConnectivity) {
+    if (!a.net || !b.net) throw new Error("Connectivity verification requires labelled port nets")
+    result.input.verifyConnectivity = true
+  }
   if (job.timestepFactor !== undefined) {
     result.input.timestep_factor = job.timestepFactor
     if (result.stats) result.stats.estTimestepPs *= job.timestepFactor

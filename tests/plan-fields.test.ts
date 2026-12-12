@@ -56,3 +56,15 @@ test("terminal snapping keeps the excitation and lands lumped elements on grid l
   }
   expect(() => planFields(model, { ...job, timestepFactor: 1.5 })).toThrow("Timestep factor")
 })
+
+test("uniform mesh keeps the source fixed and supports solver PEC export", () => {
+  const normal = planFields(model, job)
+  const uniform = planFields(model, { ...job, uniformXY: true, verifyConnectivity: true })
+  expect(uniform.input.verifyConnectivity).toBe(true)
+  expect(uniform.input.ports).toEqual(normal.input.ports)
+  for (const p of uniform.input.ports)
+    for (const [x, y] of [p.start, p.stop]) {
+      expect(uniform.input.mesh.x).toContainEqual(+x.toFixed(6))
+      expect(uniform.input.mesh.y).toContainEqual(+y.toFixed(6))
+    }
+})

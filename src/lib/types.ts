@@ -102,6 +102,7 @@ export interface SimConfig {
   endCriteriaDb: number
   maxTimesteps: number
   modelPassives: boolean
+  uniformXY?: boolean
   snapPassives?: boolean
   ports: PortDef[]
   nf2ff: { enabled: boolean; freqGHz: number }
@@ -156,6 +157,7 @@ export interface SimDump {
 
 /** The self-contained job description consumed by engine/run_sim.py */
 export interface SimInput {
+  verifyConnectivity?: boolean
   version: 1
   unit: number
   f_start: number

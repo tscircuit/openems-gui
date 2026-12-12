@@ -97,7 +97,8 @@ export const copperAt = (model: PcbModel, config: Pick<SimConfig, "groundPlaneLa
 export const layerZMap = (model: PcbModel, thickness: number): Record<string, number> => {
   const z: Record<string, number> = {}
   model.layers.forEach((l, i) => {
-    z[l] = model.layers.length > 1 ? thickness * (1 - i / (model.layers.length - 1)) : thickness
+    // Match the six-decimal grid exported to CSXCAD so zero-thickness sheets land on a mesh line.
+    z[l] = +(thickness * (1 - i / Math.max(1, model.layers.length - 1))).toFixed(6)
   })
   return z
 }
@@ -347,10 +348,20 @@ export const buildSimulation = (model: PcbModel, config: SimConfig): BuildResult
   let meshX = axis(xs, box.minX, box.maxX, region.minX, region.maxX, fine.minX, fine.maxX)
   let meshY = axis(ys, box.minY, box.maxY, region.minY, region.maxY, fine.minY, fine.maxY)
 
-  if (config.snapPassives) {
+  if (config.snapPassives || config.uniformXY) {
     // Nearby component edges can produce extremely short timesteps. Keep
     // excitation coordinates exact and move passive ends inside their pads.
     const compact = (axis: "x" | "y", i: 0 | 1, lines: number[], lo: number, hi: number) => {
+      if (config.uniformXY) {
+        // Subdivide the board evenly between fixed port coordinates. Keep
+        // the graded air cells outside the board.
+        const fixed = mergeLines([
+          ...[lo + res, hi - res].filter(pos => pos > lo && pos < hi).map(pos => ({ pos, priority: 1 })),
+          ...[lines[0], lo, hi, lines.at(-1)!].map(pos => ({ pos, priority: 4 })),
+          ...ports.flatMap(p => [p.start, p.stop].map(end => ({ pos: end[i], priority: 3 }))),
+        ], res * 0.5)
+        return fillMesh(fixed, x => x < lo || x > hi ? marginMaxXY : res).map(x => +x.toFixed(6))
+      }
       const fixed = mergeLines([
         ...lines.map(pos => ({ pos: +pos.toFixed(6), priority: 1 })),
         ...vias.map(v => ({ pos: v[axis], priority: 2 })),
