@@ -198,6 +198,16 @@ Use the same geometry, mesh and Python runner as the desktop app. Save this as `
 
 ```json
 {
+  "model": {
+    "basis": "Synthetic LC test with ideal conductors and a lossless dielectric",
+    "layerZMm": [1.6, 0], "epsR": 4.4, "dielectricConductivitySm": 0,
+    "copper": {"model":"pec"}, "viaModel": "pec-cylinder", "excitation": "gaussian-dc",
+    "boundary": "PML_8", "marginXY": 10, "marginZ": 10, "cellsPerWavelength": 15,
+    "substrateCells": 4, "fieldHeightMm": 4.8, "fieldStrideXY": 1,
+    "endCriteriaDb": -40, "freqPoints": 401, "portStartHz": 1
+  },
+  "components": {"P1":"pads-only","P2":"pads-only","L1":"port","C1":"ideal","C2":"ideal"},
+  "uniformXY": false, "snapPassives": false, "verifyConnectivity": false, "timestepFactor": 1,
   "pads": ["L1.pin1", "L1.pin2"], "impedance": 50,
   "region": null, "meshRes": 0.2, "fStopGHz": 6,
   "freqsGHz": [0.1, 1], "maxTimesteps": 50000
@@ -209,10 +219,12 @@ bun scripts/plan-fields.ts examples/lc-lowpass.circuit.json job.json run
 "$OPENEMS_PYTHON" engine/run_sim.py run
 ```
 
+Supply a source or test rationale in model.basis. Elevations run from top to bottom ending at zero. The planner supports a homogeneous substrate with constant conductivity in S/m. For a finite sheet use `{"model":"sheet","thicknessUm":18,"conductivitySm":50000000}` with your own fabrication values. The connectivity audit requires PEC. Explicitly select port replacement, ideal lumped components, pads-only geometry or outside for cropped components. The port sweep includes all requested field frequencies. The planner rejects importer warnings, including unsupported geometry.
+
 Set OPENEMS_PYTHON to the engine's Python executable. Inspect `plan.json` before solving. A null region keeps the whole board. Supply a rectangle with minX, minY, maxX and maxY in board mm to clip the geometry. Cuts leave traces open and can change return paths. The lateral port replaces any passive between the selected pads. The Gaussian excitation spans DC to fStopGHz. Inspect the solver log for unresolved copper and insufficient decay before interpreting the E/H volumes in `results.json` and the accompanying binary files. These are driven responses, not absolute product emissions.
 
-Use `"region": "auto"` to derive a rectangle from the pad bounds of both source components. The planner also includes both pads of two-terminal passives across the same pair of nets when either terminal lies within `passiveRadiusMm` (default 5 mm) of its corresponding source pad. It expands the result by `paddingMm` (default 2 mm) on each side and clips it to the board. The rectangle includes all copper on both terminal nets and all unlabelled copper, including pours and via pads, before padding. Missing terminal net labels or bounds covering the board select the identical full-board input. Inspect selection.fullBoard, protectedNets and possibleCutNets in plan.json. Geometry retention alone cannot establish connectivity on the discretized grid.
+Use `"region": "auto"` to derive a rectangle from the pad bounds of both source components. The planner also includes both pads of two-terminal passives across the same pair of nets when either terminal lies within `passiveRadiusMm` (required) of its corresponding source pad. It expands the result by `paddingMm` (required) on each side and clips it to the board. The rectangle includes all copper on both terminal nets and all unlabelled copper, including pours and via pads, before padding. Missing terminal net labels or bounds covering the board select the identical full-board input. Inspect selection.fullBoard, protectedNets and possibleCutNets in plan.json. Geometry retention alone cannot establish connectivity on the discretized grid.
 
-For boards where closely spaced passive terminals force a tiny timestep, try `"snapPassives": true`. This merges nearby grid lines, preserves excitation positions and moves lumped endpoints to mesh nodes inside the pads. Planning fails if either endpoint misses its pad. `"timestepFactor": 0.8` scales the solver's timestep down for stability. Neither setting guarantees convergence. A bead rating such as `600ohm@100MHz` preserved as text in Circuit JSON is approximated by a constant resistance with a warning. Numeric inductances have no such metadata and are treated as henries.
+For boards where closely spaced passive terminals force a tiny timestep, try `"snapPassives": true`. This merges nearby grid lines, preserves excitation positions and moves lumped endpoints to mesh nodes inside the pads. Planning fails if either endpoint misses its pad. `"timestepFactor": 0.8` scales the solver's timestep down for stability. Neither setting guarantees convergence. A bead rating such as `600ohm@100MHz` preserved as text in Circuit JSON is rejected by the headless planner. Numeric inductances have no such metadata and are treated as henries.
 
 For a dense board, set `uniformXY: true` in the headless job to space lines evenly between source constraints and snap passive endpoints inside their pads. The planner joins contiguous strips with matching edges after meshing. Use `verifyConnectivity: true` for a full-board PEC solve with labelled terminals. After the solve, run `bun scripts/check-returns.ts board.json job-directory`. The command reads the solver's PEC graph and fails if pads on either source net are missing or connected to pads on other labelled nets. Review intentional shorts such as zero-ohm links manually. This test checks terminal connectivity only. It cannot establish field convergence.

@@ -1,6 +1,7 @@
 import { joinStrips } from "../src/lib/join-strips"
 import { join } from "node:path"
-import { buildSimulation, defaultConfig } from "../src/lib/build-sim"
+import { validateModel, type FieldModel } from "./field-model"
+import { buildSimulation } from "../src/lib/build-sim"
 import { extractPcbModel, normalizeCircuitJson } from "../src/lib/extract"
 import { type BBox, bboxIntersects, unionBBox } from "../src/lib/geom"
 import type { Pad, PcbModel } from "../src/lib/types"
@@ -8,6 +9,8 @@ import type { Pad, PcbModel } from "../src/lib/types"
 interface FieldJob {
   pads: [string, string]
   impedance: number
+  model: FieldModel
+  components: Record<string, "ideal" | "port" | "pads-only" | "outside">
   region: BBox | null | "auto"
   paddingMm?: number
   passiveRadiusMm?: number
@@ -16,15 +19,15 @@ interface FieldJob {
   freqsGHz: number[]
   maxTimesteps: number
   threads?: number
-  verifyConnectivity?: boolean
-  uniformXY?: boolean
-  snapPassives?: boolean
-  timestepFactor?: number
+  verifyConnectivity: boolean
+  uniformXY: boolean
+  snapPassives: boolean
+  timestepFactor: number
 }
 
 // Include the complete feed and reference, even when that requires the whole board.
-function selectRegion(model: PcbModel, a: Pad, b: Pad, { paddingMm = 2, passiveRadiusMm = 5 }: FieldJob) {
-  if (![paddingMm, passiveRadiusMm].every(n => Number.isFinite(n) && n >= 0))
+function selectRegion(model: PcbModel, a: Pad, b: Pad, { paddingMm, passiveRadiusMm }: FieldJob) {
+  if (paddingMm === undefined || passiveRadiusMm === undefined || ![paddingMm, passiveRadiusMm].every(n => Number.isFinite(n) && n >= 0))
     throw new Error("Padding and passive radius must be non-negative distances in mm")
   const owners = new Set([a.componentId, b.componentId].filter(Boolean))
   const pads = new Map(model.pads.map(p => [p.id, p]))
@@ -82,16 +85,50 @@ export function planFields(model: PcbModel, job: FieldJob) {
     return matches[0]
   })
   if (a.id === b.id || (a.net && a.net === b.net)) throw new Error("Source pads must be on different nets")
-  if (job.timestepFactor !== undefined && !(Number.isFinite(job.timestepFactor) && job.timestepFactor > 0 && job.timestepFactor <= 1))
+  if (!(Number.isFinite(job.timestepFactor) && job.timestepFactor > 0 && job.timestepFactor <= 1))
     throw new Error("Timestep factor must be positive and at most one")
   const selection = region === "auto" ? selectRegion(model, a, b, job) : undefined
-  const config = defaultConfig(model)
+  const m = job.model
+  const layerZMm = validateModel(model, m)
+  if (model.warnings.length) throw new Error(model.warnings.join("\n"))
+  if (model.copper.some(c => !Object.hasOwn(layerZMm, c.layer))) throw new Error("Unknown copper layer")
+  if (m.portStartHz >= fStopGHz * 1e9 || freqsGHz.some(f => f * 1e9 < m.portStartHz) || new Set(freqsGHz).size !== freqsGHz.length)
+    throw new Error("Provide distinct frequencies within the port sweep")
+  for (const key of ["uniformXY", "snapPassives", "verifyConnectivity"] as const)
+    if (typeof job[key] !== "boolean") throw new Error("Specify " + key)
+  if (job.uniformXY && !job.snapPassives) throw new Error("uniformXY requires snapPassives")
+  if (job.verifyConnectivity && m.copper.model !== "pec") throw new Error("Connectivity audit requires PEC copper")
+  const sheet = m.copper.model === "sheet" ? m.copper : null
   const result = buildSimulation(model, {
-    ...config, uniformXY: job.uniformXY, snapPassives: job.snapPassives, region: region === "auto" ? (selection!.fullBoard ? null : selection!.region) : region, meshRes, fStartGHz: 0, fStopGHz, maxTimesteps, threads,
-    fields: { ...config.fields, frequency: true, freqsGHz },
+    layerZMm, thickness: m.layerZMm[0], epsR: m.epsR, dielectricConductivitySm: m.dielectricConductivitySm,
+    tanD: 0, copperModel: m.copper.model, copperConductivity: sheet?.conductivitySm ?? 0,
+    copperThicknessUm: sheet?.thicknessUm ?? 0, boundary: m.boundary, marginXY: m.marginXY, marginZ: m.marginZ,
+    cellsPerWavelength: m.cellsPerWavelength, substrateCells: m.substrateCells, endCriteriaDb: m.endCriteriaDb,
+    freqPoints: m.freqPoints, fieldStrideXY: m.fieldStrideXY, modelPassives: true, groundPlaneLayer: null,
+    nf2ff: { enabled: false, freqGHz: 0 }, uniformXY: job.uniformXY, snapPassives: job.snapPassives, region: region === "auto" ? (selection!.fullBoard ? null : selection!.region) : region, meshRes, fStartGHz: 0, fStopGHz, maxTimesteps, threads,
+    fields: { time: false, height: m.fieldHeightMm, frequency: true, freqsGHz },
     ports: [{ kind: "lateral", name: pads.join(" to "), id: "1", padA: a.id, padB: b.id, impedance, excite: true }],
   })
   if (!result.input) throw new Error(result.errors.join("\n"))
+  const input = result.input
+  input.port_start_hz = m.portStartHz
+  const included = new Set(input.lumped.map(c => c.name))
+  const choices = new Map<string, string>()
+  for (const c of model.components) {
+    if (!c.padIds.length) continue
+    if (choices.has(c.name)) throw new Error("Ambiguous component " + c.name)
+    const port = c.padIds.length === 2 && c.padIds.includes(a.id) && c.padIds.includes(b.id)
+    const outside = !model.pads.some(p => p.componentId === c.id && bboxIntersects(p.bbox, result.stats!.region))
+    const choice = port ? "port" : outside ? "outside" : !c.passive ? "pads-only" : "ideal"
+    if (choice === "ideal" && (!included.has(c.name) || !Number.isFinite(c.passive!.value) || c.passive!.value <= 0))
+      throw new Error(c.name + ": cannot represent this passive in the selected region")
+    if (choice === "pads-only" && ["simple_inductor", "simple_capacitor", "simple_resistor"].includes(c.ftype ?? ""))
+      throw new Error(c.name + ": missing or invalid passive model")
+    if (job.components?.[c.name] !== choice) throw new Error("Explicitly specify components." + c.name + " as " + choice + " or change the circuit/port")
+    choices.set(c.name, choice)
+  }
+  for (const name of Object.keys(job.components ?? {}))
+    if (!choices.has(name)) throw new Error("Unknown component " + name)
   if (job.uniformXY) {
     result.input.polygons = joinStrips(result.input.polygons)
     if (result.stats) result.stats.polygons = result.input.polygons.length
@@ -100,17 +137,16 @@ export function planFields(model: PcbModel, job: FieldJob) {
     if (!a.net || !b.net) throw new Error("Connectivity verification requires labelled port nets")
     result.input.verifyConnectivity = true
   }
-  if (job.timestepFactor !== undefined) {
-    result.input.timestep_factor = job.timestepFactor
-    if (result.stats) result.stats.estTimestepPs *= job.timestepFactor
-  }
-  return { selection, input: result.input, stats: result.stats, warnings: [...model.warnings, ...result.warnings] }
+  input.timestep_factor = job.timestepFactor
+  if (result.stats) result.stats.estTimestepPs *= job.timestepFactor
+  return { model: m, components: Object.fromEntries(choices), selection, input: result.input, stats: result.stats, warnings: [...model.warnings, ...result.warnings] }
 }
 
 if (import.meta.main) {
   const [board, spec, dir] = Bun.argv.slice(2)
   if (!dir) throw new Error("Usage: bun scripts/plan-fields.ts circuit.json job.json output-directory")
-  const model = extractPcbModel(normalizeCircuitJson(await Bun.file(board).json()))
+  const elements = normalizeCircuitJson(await Bun.file(board).json())
+  const model = extractPcbModel(elements, true)
   const { input, ...plan } = planFields(model, await Bun.file(spec).json())
   await Bun.write(join(dir, "sim.json"), JSON.stringify(input))
   await Bun.write(join(dir, "plan.json"), JSON.stringify(plan, null, 2))

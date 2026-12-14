@@ -55,7 +55,8 @@ if (import.meta.main) {
   const data = await Bun.file(join(dir, "pec.bin")).arrayBuffer()
   if (points * 12 + edges * 8 !== data.byteLength) throw new Error("Truncated openEMS PEC graph")
   const sim = await Bun.file(join(dir, "sim.json")).json()
-  const { pads } = await Bun.file(join(dir, "job.json")).json()
+  const { pads, model: settings } = await Bun.file(join(dir, "job.json")).json()
+  if (settings) model.layerZ = Object.fromEntries(model.layers.map((layer, i) => [layer, settings.layerZMm[i]]))
   const check = checkReturns(model, sim, pads, new Float32Array(data, 0, points*3), new Uint32Array(data, points*12))
   await Bun.write(join(dir, "connectivity.json"), JSON.stringify(check, null, 2))
   if (!check.passed) {

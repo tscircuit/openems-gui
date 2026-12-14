@@ -62,7 +62,7 @@ export const normalizeCircuitJson = (data: unknown): El[] => {
   throw new Error("Not a Circuit JSON file: expected an array of elements")
 }
 
-export const extractPcbModel = (circuitJson: El[]): PcbModel => {
+export const extractPcbModel = (circuitJson: El[], strict = false): PcbModel => {
   const warnings: string[] = []
   const byType = new Map<string, El[]>()
   for (const el of circuitJson) {
@@ -71,6 +71,26 @@ export const extractPcbModel = (circuitJson: El[]): PcbModel => {
     byType.get(el.type)!.push(el)
   }
   const all = (t: string) => byType.get(t) ?? []
+
+  if (strict) {
+    const positive = (n: number) => Number.isFinite(n) && n > 0
+    const board = all("pcb_board")[0]
+    if (!board || !positive(board.width) || !positive(board.height) || !board.center || !Number.isInteger(board.num_layers) || board.num_layers < 2)
+      throw new Error("Provide board dimensions, center and layer count")
+    for (const p of [...all("pcb_smtpad"), ...all("pcb_copper_pour")])
+      if (!p.layer) throw new Error("Missing pad or pour layer")
+    for (const p of all("pcb_plated_hole"))
+      if (!positive(p.hole_diameter)) throw new Error("Require a circular plated hole with hole_diameter")
+    for (const p of [...all("pcb_via"), ...all("pcb_trace").flatMap(t => t.route ?? [])]) {
+      if (p.route_type === "wire") {
+        if (!positive(p.width) || !p.layer) throw new Error("Provide trace width and layer")
+      } else if (p.route_type === "via" || p.type === "pcb_via") {
+        if (!positive(p.hole_diameter) || !positive(p.outer_diameter) ||
+            (!(p.layers?.length >= 2) && !(p.from_layer && p.to_layer)))
+          throw new Error("Provide via diameters and layer span")
+      } else throw new Error("Unsupported trace segment")
+    }
+  }
 
   // ---- nets -------------------------------------------------------------
   const netNameByKey = new Map<string, string>()
@@ -179,6 +199,7 @@ export const extractPcbModel = (circuitJson: El[]): PcbModel => {
   const span = (a: string, b: string): string[] => {
     const i = layers.indexOf(a)
     const j = layers.indexOf(b)
+    if (strict && (i < 0 || j < 0 || i === j)) throw new Error("Invalid layer span")
     if (i < 0 || j < 0) return layers
     return layers.slice(Math.min(i, j), Math.max(i, j) + 1)
   }

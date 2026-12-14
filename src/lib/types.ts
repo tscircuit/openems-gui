@@ -82,6 +82,9 @@ export type PortDef =
     }
 
 export interface SimConfig {
+  layerZMm?: Record<string, number>
+  dielectricConductivitySm?: number
+  fieldStrideXY?: number
   fStartGHz: number
   fStopGHz: number
   freqPoints: number
@@ -163,6 +166,7 @@ export interface SimInput {
   f_start: number
   f_stop: number
   freq_points: number
+  port_start_hz?: number
   end_criteria_db: number
   max_timesteps: number
   timestep_factor?: number

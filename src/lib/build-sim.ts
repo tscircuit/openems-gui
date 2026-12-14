@@ -131,7 +131,7 @@ export const buildSimulation = (model: PcbModel, config: SimConfig): BuildResult
       return fail()
     }
   }
-  const zOf = layerZMap(model, config.thickness)
+  const zOf = config.layerZMm ?? layerZMap(model, config.thickness)
   const inRegion = (x: number, y: number) => x >= region.minX - 1e-9 && x <= region.maxX + 1e-9 && y >= region.minY - 1e-9 && y <= region.maxY + 1e-9
 
   // ---- copper polygons --------------------------------------------------
@@ -187,7 +187,7 @@ export const buildSimulation = (model: PcbModel, config: SimConfig): BuildResult
     if (!inRegion(b.x, b.y)) continue
     const zs = b.layers.map((l) => zOf[l]).filter((z) => z !== undefined)
     if (zs.length < 2) continue
-    vias.push({ x: b.x, y: b.y, z0: Math.min(...zs), z1: Math.max(...zs), radius: Math.max(b.holeDiameter / 2, 0.05) })
+    vias.push({ x: b.x, y: b.y, z0: Math.min(...zs), z1: Math.max(...zs), radius: b.holeDiameter / 2 })
     xs.push({ pos: b.x, priority: 2 })
     ys.push({ pos: b.y, priority: 2 })
   }
@@ -439,7 +439,7 @@ export const buildSimulation = (model: PcbModel, config: SimConfig): BuildResult
     const nxy = count(meshX, lo[0], hi[0]) * count(meshY, lo[1], hi[1])
     if (fd.frequency) {
       const nz = count(meshZ, lo[2], hi[2])
-      const sub = Math.max(1, Math.ceil(Math.sqrt((nxy * nz) / MAX_VOLUME_POINTS)))
+      const sub = config.fieldStrideXY ?? Math.max(1, Math.ceil(Math.sqrt((nxy * nz) / MAX_VOLUME_POINTS)))
       const wanted = (fd.freqsGHz ?? []).map((g) => g * 1e9).filter((f) => f > 0 && f <= fStop * 1.001)
       const freqs = wanted.length ? Array.from(new Set(wanted)).slice(0, 3) : [f0]
       if ((fd.freqsGHz ?? []).length > wanted.length) warnings.push("Field frequencies above the stop frequency are ignored.")
@@ -476,7 +476,7 @@ export const buildSimulation = (model: PcbModel, config: SimConfig): BuildResult
     mesh: { x: round(meshX), y: round(meshY), z: round(meshZ) },
     substrate: {
       epsilon: config.epsR,
-      kappa: config.tanD * 2 * Math.PI * f0 * EPS0 * config.epsR,
+      kappa: config.dielectricConductivitySm ?? config.tanD * 2 * Math.PI * f0 * EPS0 * config.epsR,
       start: [region.minX, region.minY, 0],
       stop: [region.maxX, region.maxY, config.thickness],
     },
