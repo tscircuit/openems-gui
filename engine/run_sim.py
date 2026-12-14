@@ -448,5 +448,5 @@ if __name__ == "__main__":
         main()
     except Exception as err:
         traceback.print_exc()
-        emit("error", message=str(err))
+        emit("error", error_type="solver_failed", message=str(err))
         sys.exit(1)

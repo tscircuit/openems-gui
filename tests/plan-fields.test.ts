@@ -107,3 +107,14 @@ test("never acknowledge unsupported material parameters", () => {
   const inconsistent = { ...job.model, copper: { model: "pec" as const, thicknessUm: 35 } }
   expect(() => planFields(model, { ...job, model: inconsistent })).toThrow("model.copper.thicknessUm")
 })
+
+test("exposes a stable error type and property path for model validation", () => {
+  expect.assertions(1)
+  try {
+    planFields(model, { ...job, model: { ...job.model, epsR: 0 } })
+  } catch (error) {
+    expect(error).toMatchObject({ name: "FieldError", errorData: {
+      error_type: "invalid_physical_property", property_path: "model.epsR",
+    } })
+  }
+})

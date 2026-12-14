@@ -1,3 +1,4 @@
+import { failField, FieldError } from "./field-error"
 import { joinStrips } from "../src/lib/join-strips"
 import { join } from "node:path"
 import { rejectUnknown, validateModel, type FieldModel } from "./field-model"
@@ -28,7 +29,7 @@ interface FieldJob {
 // Include the complete feed and reference, even when that requires the whole board.
 function selectRegion(model: PcbModel, a: Pad, b: Pad, { paddingMm, passiveRadiusMm }: FieldJob) {
   if (paddingMm === undefined || passiveRadiusMm === undefined || ![paddingMm, passiveRadiusMm].every(n => Number.isFinite(n) && n >= 0))
-    throw new Error("Padding and passive radius must be non-negative distances in mm")
+    failField("invalid_job", "Padding and passive radius must be non-negative distances in mm")
   const owners = new Set([a.componentId, b.componentId].filter(Boolean))
   const pads = new Map(model.pads.map(p => [p.id, p]))
   const passives: string[] = []
@@ -74,36 +75,38 @@ export function planFields(model: PcbModel, job: FieldJob) {
     "fStopGHz", "freqsGHz", "maxTimesteps", "threads", "verifyConnectivity", "uniformXY", "snapPassives", "timestepFactor",
   ], "job.")
   const { pads, impedance, region, meshRes, fStopGHz, freqsGHz, maxTimesteps, threads = 0 } = job
-  if (![impedance, meshRes, fStopGHz].every(n => Number.isFinite(n) && n > 0) ||
+  if (!Number.isFinite(impedance) || impedance <= 0)
+    failField("invalid_excitation", "Supply a positive port impedance", "impedance")
+  if (![meshRes, fStopGHz].every(n => Number.isFinite(n) && n > 0) ||
       !Number.isSafeInteger(maxTimesteps) || maxTimesteps < 1 || !Number.isSafeInteger(threads) || threads < 0)
-    throw new Error("Invalid impedance, mesh, band, step or thread count")
+    failField("invalid_job", "Invalid mesh, band, step or thread count")
   if (!Array.isArray(freqsGHz) || !freqsGHz.length || freqsGHz.length > 3 ||
       freqsGHz.some(f => !Number.isFinite(f) || f <= 0 || f > fStopGHz))
-    throw new Error("Provide one to three positive field frequencies within the excitation band")
+    failField("invalid_job", "Provide one to three positive field frequencies within the excitation band")
   if (region !== "auto" && region !== null && (!region || ![region.minX, region.maxX, region.minY, region.maxY].every(Number.isFinite)))
-    throw new Error("Specify region bounds in mm or null for the full board")
-  if (!Array.isArray(pads) || pads.length !== 2) throw new Error("Specify two pad labels")
+    failField("invalid_job", "Specify region bounds in mm or null for the full board")
+  if (!Array.isArray(pads) || pads.length !== 2) failField("invalid_excitation", "Specify two pad labels", "pads")
   const [a, b] = pads.map(label => {
     const matches = model.pads.filter(p => p.label === label)
-    if (matches.length !== 1) throw new Error(`Expected one pad named ${label}, found ${matches.length}`)
+    if (matches.length !== 1) failField("invalid_excitation", `Expected one pad named ${label}, found ${matches.length}`, "pads")
     return matches[0]
   })
-  if (a.id === b.id || (a.net && a.net === b.net)) throw new Error("Source pads must be on different nets")
+  if (a.id === b.id || (a.net && a.net === b.net)) failField("invalid_excitation", "Source pads must be on different nets", "pads")
   if (!(Number.isFinite(job.timestepFactor) && job.timestepFactor > 0 && job.timestepFactor <= 1))
-    throw new Error("Timestep factor must be positive and at most one")
+    failField("invalid_job", "Timestep factor must be positive and at most one")
   const selection = region === "auto" ? selectRegion(model, a, b, job) : undefined
   const m = job.model
   const layerZMm = validateModel(model, m)
   if (!job.components || typeof job.components !== "object" || Array.isArray(job.components))
-    throw new Error("Provide component treatments in components")
-  if (model.warnings.length) throw new Error(model.warnings.join("\n"))
-  if (model.copper.some(c => !Object.hasOwn(layerZMm, c.layer))) throw new Error("Unknown copper layer")
+    failField("invalid_component_model", "Provide component treatments in components", "components")
+  if (model.warnings.length) failField("invalid_board", model.warnings.join("\n"))
+  if (model.copper.some(c => !Object.hasOwn(layerZMm, c.layer))) failField("invalid_board", "Unknown copper layer")
   if (m.portStartHz >= fStopGHz * 1e9 || freqsGHz.some(f => f * 1e9 < m.portStartHz) || new Set(freqsGHz).size !== freqsGHz.length)
-    throw new Error("Provide distinct frequencies within the port sweep")
+    failField("invalid_job", "Provide distinct frequencies within the port sweep")
   for (const key of ["uniformXY", "snapPassives", "verifyConnectivity"] as const)
-    if (typeof job[key] !== "boolean") throw new Error("Specify " + key)
-  if (job.uniformXY && !job.snapPassives) throw new Error("uniformXY requires snapPassives")
-  if (job.verifyConnectivity && m.copper.model !== "pec") throw new Error("Connectivity audit requires PEC copper")
+    if (typeof job[key] !== "boolean") failField("invalid_job", "Specify " + key)
+  if (job.uniformXY && !job.snapPassives) failField("invalid_job", "uniformXY requires snapPassives")
+  if (job.verifyConnectivity && m.copper.model !== "pec") failField("invalid_job", "Connectivity audit requires PEC copper")
   const sheet = m.copper.model === "sheet" ? m.copper : null
   const result = buildSimulation(model, {
     layerZMm, thickness: m.layerZMm[0], epsR: m.epsR, dielectricConductivitySm: m.dielectricConductivitySm,
@@ -115,32 +118,32 @@ export function planFields(model: PcbModel, job: FieldJob) {
     fields: { time: false, height: m.fieldHeightMm, frequency: true, freqsGHz },
     ports: [{ kind: "lateral", name: pads.join(" to "), id: "1", padA: a.id, padB: b.id, impedance, excite: true }],
   })
-  if (!result.input) throw new Error(result.errors.join("\n"))
+  if (!result.input) failField("planner_failed", result.errors.join("\n"))
   const input = result.input
   input.port_start_hz = m.portStartHz
   const included = new Set(input.lumped.map(c => c.name))
   const choices = new Map<string, string>()
   for (const c of model.components) {
     if (!c.padIds.length) continue
-    if (choices.has(c.name)) throw new Error("Ambiguous component " + c.name)
+    if (choices.has(c.name)) failField("invalid_component_model", "Ambiguous component " + c.name, "components." + c.name)
     const port = c.padIds.length === 2 && c.padIds.includes(a.id) && c.padIds.includes(b.id)
     const outside = !model.pads.some(p => p.componentId === c.id && bboxIntersects(p.bbox, result.stats!.region))
     const choice = port ? "port" : outside ? "outside" : !c.passive ? "pads-only" : "ideal"
     if (choice === "ideal" && (!included.has(c.name) || !Number.isFinite(c.passive!.value) || c.passive!.value <= 0))
-      throw new Error(c.name + ": cannot represent this passive in the selected region")
+      failField("invalid_component_model", c.name + ": cannot represent this passive in the selected region", "components." + c.name)
     if (choice === "pads-only" && ["simple_inductor", "simple_capacitor", "simple_resistor"].includes(c.ftype ?? ""))
-      throw new Error(c.name + ": missing or invalid passive model")
-    if (job.components?.[c.name] !== choice) throw new Error("Explicitly specify components." + c.name + " as " + choice + " or change the circuit/port")
+      failField("invalid_component_model", c.name + ": missing or invalid passive model", "components." + c.name)
+    if (job.components?.[c.name] !== choice) failField("invalid_component_model", "Explicitly specify components." + c.name + " as " + choice + " or change the circuit/port", "components." + c.name)
     choices.set(c.name, choice)
   }
   for (const name of Object.keys(job.components ?? {}))
-    if (!choices.has(name)) throw new Error("Unknown component " + name)
+    if (!choices.has(name)) failField("invalid_component_model", "Unknown component " + name, "components")
   if (job.uniformXY) {
     result.input.polygons = joinStrips(result.input.polygons)
     if (result.stats) result.stats.polygons = result.input.polygons.length
   }
   if (job.verifyConnectivity) {
-    if (!a.net || !b.net) throw new Error("Connectivity verification requires labelled port nets")
+    if (!a.net || !b.net) failField("invalid_job", "Connectivity verification requires labelled port nets")
     result.input.verifyConnectivity = true
   }
   input.timestep_factor = job.timestepFactor
@@ -149,11 +152,24 @@ export function planFields(model: PcbModel, job: FieldJob) {
 }
 
 if (import.meta.main) {
-  const [board, spec, dir] = Bun.argv.slice(2)
-  if (!dir) throw new Error("Usage: bun scripts/plan-fields.ts circuit.json job.json output-directory")
-  const elements = normalizeCircuitJson(await Bun.file(board).json())
-  const model = extractPcbModel(elements, true)
-  const { input, ...plan } = planFields(model, await Bun.file(spec).json())
-  await Bun.write(join(dir, "sim.json"), JSON.stringify(input))
-  await Bun.write(join(dir, "plan.json"), JSON.stringify(plan, null, 2))
+  try {
+    const [board, spec, dir] = Bun.argv.slice(2)
+    if (!dir) failField("invalid_job", "Usage: bun scripts/plan-fields.ts circuit.json job.json output-directory")
+    const data = await Bun.file(board).json()
+    let model: PcbModel
+    try {
+      model = extractPcbModel(normalizeCircuitJson(data), true)
+    } catch (error) {
+      failField("invalid_board", error instanceof Error ? error.message : String(error))
+    }
+    const { input, ...plan } = planFields(model, await Bun.file(spec).json())
+    await Bun.write(join(dir, "sim.json"), JSON.stringify(input))
+    await Bun.write(join(dir, "plan.json"), JSON.stringify(plan, null, 2))
+  } catch (error) {
+    const errorData = error instanceof FieldError ? error.errorData :
+      { error_type: "planner_failed", message: error instanceof Error ? error.message : String(error) }
+    if (process.argv.includes("--json-errors")) console.error(JSON.stringify({ errorData }))
+    else console.error(errorData.error_type + ": " + errorData.message)
+    process.exitCode = 1
+  }
 }
