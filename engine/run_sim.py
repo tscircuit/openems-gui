@@ -323,7 +323,13 @@ def main():
         mesh_only(job_dir, sim, capabilities)
         emit("done")
         return
-    freq = np.linspace(max(sim["f_start"], 1.0), sim["f_stop"], int(sim["freq_points"]))
+    if "port_start_hz" in sim:
+        if not capabilities["lumped_L"] and any(el["kind"] == "L" for el in sim["lumped"]):
+            raise ValueError("This engine cannot model the requested lumped inductors")
+        sweep = np.linspace(sim["port_start_hz"], sim["f_stop"], int(sim["freq_points"]))
+        freq = np.union1d(sweep, [f for dump in sim["dumps"] for f in dump["freqs"]])
+    else:
+        freq = np.linspace(max(sim["f_start"], 1.0), sim["f_stop"], int(sim["freq_points"]))
     excited = [p["number"] for p in sim["ports"] if p["excite"]]
     nx, ny, nz = (len(sim["mesh"][a]) for a in "xyz")
     cells = (nx - 1) * (ny - 1) * (nz - 1)
@@ -442,5 +448,5 @@ if __name__ == "__main__":
         main()
     except Exception as err:
         traceback.print_exc()
-        emit("error", message=str(err))
+        emit("error", error_type="solver_failed", message=str(err))
         sys.exit(1)

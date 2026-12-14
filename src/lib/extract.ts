@@ -62,7 +62,7 @@ export const normalizeCircuitJson = (data: unknown): El[] => {
   throw new Error("Not a Circuit JSON file: expected an array of elements")
 }
 
-export const extractPcbModel = (circuitJson: El[]): PcbModel => {
+export const extractPcbModel = (circuitJson: El[], strict = false): PcbModel => {
   const warnings: string[] = []
   const byType = new Map<string, El[]>()
   for (const el of circuitJson) {
@@ -71,6 +71,33 @@ export const extractPcbModel = (circuitJson: El[]): PcbModel => {
     byType.get(el.type)!.push(el)
   }
   const all = (t: string) => byType.get(t) ?? []
+
+  if (strict) {
+    const positive = (n: number) => Number.isFinite(n) && n > 0
+    const board = all("pcb_board")[0]
+    if (!board || !positive(board.width) || !positive(board.height) || !board.center || !Number.isInteger(board.num_layers) || board.num_layers < 2)
+      throw new Error("Provide board dimensions, center and layer count")
+    const point = (p: Pt) => Number.isFinite(p?.x) && Number.isFinite(p?.y)
+    if (!point(board.center)) throw new Error("Invalid board center")
+    if (all("pcb_hole").length || all("pcb_cutout").length) throw new Error("Substrate holes and cutouts are unsupported")
+    for (const p of all("pcb_copper_pour"))
+      if (p.shape === "rect" && (!point(p.center) || !positive(p.width) || !positive(p.height)))
+        throw new Error("Provide pour center and dimensions")
+    for (const p of [...all("pcb_smtpad"), ...all("pcb_copper_pour")])
+      if (typeof p.layer !== "string" || !p.layer) throw new Error("Missing pad or pour layer")
+    for (const p of all("pcb_plated_hole"))
+      if (!positive(p.hole_diameter)) throw new Error("Require a circular plated hole with hole_diameter")
+    for (const p of [...all("pcb_via"), ...all("pcb_trace").flatMap(t => t.route ?? [])]) {
+      if (!point(p)) throw new Error("Missing trace or via coordinates")
+      if (p.route_type === "wire") {
+        if (!positive(p.width) || !p.layer) throw new Error("Provide trace width and layer")
+      } else if (p.route_type === "via" || p.type === "pcb_via") {
+        if (!positive(p.hole_diameter) || !positive(p.outer_diameter) ||
+            (!(p.layers?.length >= 2) && !(p.from_layer && p.to_layer)))
+          throw new Error("Provide via diameters and layer span")
+      } else throw new Error("Unsupported trace segment")
+    }
+  }
 
   // ---- nets -------------------------------------------------------------
   const netNameByKey = new Map<string, string>()
@@ -101,6 +128,8 @@ export const extractPcbModel = (circuitJson: El[]): PcbModel => {
   const pads: Pad[] = []
   const usedLayers = new Set<string>()
   const addCopper = (s: Omit<CopperShape, "bbox">) => {
+    if (strict && (s.polygon.length < 3 || s.polygon.some(p => !Number.isFinite(p.x) || !Number.isFinite(p.y))))
+      throw new Error("Invalid copper geometry " + s.id)
     if (s.polygon.length < 3) return
     usedLayers.add(s.layer)
     copper.push({ ...s, bbox: bboxOf(s.polygon) })
@@ -140,6 +169,7 @@ export const extractPcbModel = (circuitJson: El[]): PcbModel => {
       default:
         warnings.push(`Unsupported pcb_smtpad shape "${el.shape}" (${el.pcb_smtpad_id}) was skipped.`)
     }
+    if (strict && (!poly || poly.length < 3)) throw new Error("Invalid or unsupported pad geometry")
     if (!poly || poly.length < 3) continue
     const info = padLabel(el)
     const bbox = bboxOf(poly)
@@ -170,6 +200,7 @@ export const extractPcbModel = (circuitJson: El[]): PcbModel => {
     const m = /^inner(\d+)$/.exec(l)
     if (m) numLayers = Math.max(numLayers, Number(m[1]) + 2)
   }
+  if (strict && boardEl.num_layers !== numLayers) throw new Error("Layer count disagrees with copper geometry")
   const layers = layerNames(numLayers)
   const thickness = Number(boardEl?.thickness) > 0 ? Number(boardEl.thickness) : 1.6
   const layerZ: Record<string, number> = {}
@@ -179,6 +210,7 @@ export const extractPcbModel = (circuitJson: El[]): PcbModel => {
   const span = (a: string, b: string): string[] => {
     const i = layers.indexOf(a)
     const j = layers.indexOf(b)
+    if (strict && (i < 0 || j < 0 || i === j)) throw new Error("Invalid layer span")
     if (i < 0 || j < 0) return layers
     return layers.slice(Math.min(i, j), Math.max(i, j) + 1)
   }
@@ -207,6 +239,7 @@ export const extractPcbModel = (circuitJson: El[]): PcbModel => {
       default:
         warnings.push(`Unsupported pcb_plated_hole shape "${el.shape}" was skipped.`)
     }
+    if (strict && (!poly || poly.length < 3)) throw new Error("Invalid or unsupported pad geometry")
     if (!poly || poly.length < 3) continue
     if (!(hole > 0)) hole = 0.3
     const info = padLabel(el)
@@ -330,6 +363,14 @@ export const extractPcbModel = (circuitJson: El[]): PcbModel => {
     const padIds = pads.filter((p) => p.componentId === pc.pcb_component_id).map((p) => p.id)
     const info: ComponentInfo = { id: pc.pcb_component_id, name: sc?.name ?? pc.pcb_component_id, ftype: sc?.ftype, padIds }
     if (padIds.length === 2 && sc) {
+      if (strict) {
+        for (const [value, units] of [[sc.inductance, "H"], [sc.capacitance, "F"], [sc.resistance, "Ω|ohms?"]] as const) {
+          if (typeof value !== "string") continue
+          const suffix = value.trim().replace(/^[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?\s*[fpnuµμmkKMG]?/, "")
+          if (suffix && !new RegExp("^(" + units + ")$").test(suffix))
+            throw new Error(info.name + ": unsupported passive rating " + value)
+        }
+      }
       const r = parseValue(sc.resistance)
       const c = parseValue(sc.capacitance)
       const l = parseValue(sc.inductance)
