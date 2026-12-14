@@ -100,3 +100,10 @@ test("explicit material and stackup reach the solver", () => {
   expect(input.copper.thickness_m).toBeCloseTo(18e-6, 10)
   expect(input.port_start_hz).toBe(1)
 })
+
+test("never acknowledge unsupported material parameters", () => {
+  const withLossTangent = { ...job.model, tanD: 0.02 }
+  expect(() => planFields(model, { ...job, model: withLossTangent })).toThrow("model.tanD")
+  const inconsistent = { ...job.model, copper: { model: "pec" as const, thicknessUm: 35 } }
+  expect(() => planFields(model, { ...job, model: inconsistent })).toThrow("model.copper.thicknessUm")
+})

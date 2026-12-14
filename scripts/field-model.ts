@@ -21,8 +21,18 @@ export interface FieldModel {
   viaModel?: "pec-cylinder"
 }
 
+export function rejectUnknown(value: object, allowed: string[], path: string) {
+  for (const key of Object.keys(value))
+    if (!allowed.includes(key)) throw new Error("Unsupported input " + path + key)
+}
+
 export function validateModel(board: PcbModel, m: FieldModel) {
   if (!m || typeof m.basis !== "string" || !m.basis.trim()) throw new Error("Supply model and model.basis (data sources or test assumptions)")
+  rejectUnknown(m, [
+    "basis", "layerZMm", "epsR", "dielectricConductivitySm", "copper", "boundary", "marginXY", "marginZ",
+    "cellsPerWavelength", "substrateCells", "fieldHeightMm", "fieldStrideXY", "endCriteriaDb", "freqPoints",
+    "portStartHz", "excitation", "viaModel",
+  ], "model.")
   const fail = (key: string): never => { throw new Error("Missing or invalid model." + key) }
   const positive = (n: number) => Number.isFinite(n) && n > 0
   for (const key of ["marginXY", "marginZ", "cellsPerWavelength", "fieldHeightMm", "portStartHz"] as const)
@@ -37,7 +47,8 @@ export function validateModel(board: PcbModel, m: FieldModel) {
   if (!["PML_8", "MUR", "PEC", "PMC"].includes(m.boundary)) fail("boundary")
   const c = m.copper
   if (c?.model !== "pec" && !(c?.model === "sheet" && positive(c.thicknessUm) && positive(c.conductivitySm))) fail("copper")
-  if (board.barrels.length && m.viaModel !== "pec-cylinder") fail("viaModel")
+  rejectUnknown(c, c.model === "pec" ? ["model"] : ["model", "thicknessUm", "conductivitySm"], "model.copper.")
+  if ((board.barrels.length || m.viaModel !== undefined) && m.viaModel !== "pec-cylinder") fail("viaModel")
   const z = m.layerZMm
   if (!Array.isArray(z) || z.length !== board.layers.length || z.at(-1) !== 0 ||
       z.some((v, i) => !Number.isFinite(v) || v !== +v.toFixed(6) || (i && v >= z[i-1])))

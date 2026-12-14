@@ -1,6 +1,6 @@
 import { joinStrips } from "../src/lib/join-strips"
 import { join } from "node:path"
-import { validateModel, type FieldModel } from "./field-model"
+import { rejectUnknown, validateModel, type FieldModel } from "./field-model"
 import { buildSimulation } from "../src/lib/build-sim"
 import { extractPcbModel, normalizeCircuitJson } from "../src/lib/extract"
 import { type BBox, bboxIntersects, unionBBox } from "../src/lib/geom"
@@ -69,6 +69,10 @@ function selectRegion(model: PcbModel, a: Pad, b: Pad, { paddingMm, passiveRadiu
 }
 
 export function planFields(model: PcbModel, job: FieldJob) {
+  rejectUnknown(job, [
+    "pads", "impedance", "model", "components", "region", "paddingMm", "passiveRadiusMm", "meshRes",
+    "fStopGHz", "freqsGHz", "maxTimesteps", "threads", "verifyConnectivity", "uniformXY", "snapPassives", "timestepFactor",
+  ], "job.")
   const { pads, impedance, region, meshRes, fStopGHz, freqsGHz, maxTimesteps, threads = 0 } = job
   if (![impedance, meshRes, fStopGHz].every(n => Number.isFinite(n) && n > 0) ||
       !Number.isSafeInteger(maxTimesteps) || maxTimesteps < 1 || !Number.isSafeInteger(threads) || threads < 0)
@@ -90,6 +94,8 @@ export function planFields(model: PcbModel, job: FieldJob) {
   const selection = region === "auto" ? selectRegion(model, a, b, job) : undefined
   const m = job.model
   const layerZMm = validateModel(model, m)
+  if (!job.components || typeof job.components !== "object" || Array.isArray(job.components))
+    throw new Error("Provide component treatments in components")
   if (model.warnings.length) throw new Error(model.warnings.join("\n"))
   if (model.copper.some(c => !Object.hasOwn(layerZMm, c.layer))) throw new Error("Unknown copper layer")
   if (m.portStartHz >= fStopGHz * 1e9 || freqsGHz.some(f => f * 1e9 < m.portStartHz) || new Set(freqsGHz).size !== freqsGHz.length)
