@@ -38,15 +38,34 @@ const fmtValue = (v: number, unit: string): string => {
   return `${v}${unit}`
 }
 
-const SI: Record<string, number> = { f: 1e-15, p: 1e-12, n: 1e-9, u: 1e-6, "µ": 1e-6, "μ": 1e-6, m: 1e-3, k: 1e3, K: 1e3, M: 1e6, G: 1e9 }
+const SI: Record<string, number> = {
+  f: 1e-15,
+  p: 1e-12,
+  n: 1e-9,
+  u: 1e-6,
+  "µ": 1e-6,
+  "μ": 1e-6,
+  m: 1e-3,
+  k: 1e3,
+  K: 1e3,
+  M: 1e6,
+  meg: 1e6,
+  G: 1e9,
+}
 
 /** Circuit JSON values are usually numbers but some arrive as strings such as "8.2nH" or "4.7k". */
 export const parseValue = (v: unknown): number => {
   if (typeof v === "number") return v
   if (typeof v !== "string") return Number.NaN
-  const m = /^\s*([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)\s*([fpnuµμmkKMG]?)/.exec(v)
+  const rkm = /^\s*([-+]?\d+)([fpnuµμmkKMGRr])(\d+)(?:\s*(?:ohms?|Ω|ω|[FH])?)?\s*$/.exec(v)
+  if (rkm) {
+    const scale = rkm[2] === "R" || rkm[2] === "r" ? 1 : SI[rkm[2]]
+    return Number(`${rkm[1]}.${rkm[3]}`) * scale
+  }
+  const m = /^\s*([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)\s*([mM][eE][gG]|[fpnuµμmkKMG])?/.exec(v)
   if (!m) return Number.NaN
-  return Number(m[1]) * (m[2] ? SI[m[2]] : 1)
+  const prefix = m[2] ? (m[2].length === 3 ? "meg" : m[2]) : ""
+  return Number(m[1]) * (prefix ? SI[prefix] : 1)
 }
 
 /** Unwraps the common containers a "circuit json file" shows up in. */
@@ -179,6 +198,13 @@ export const extractPcbModel = (circuitJson: El[]): PcbModel => {
     if (i < 0 || j < 0) return layers
     return layers.slice(Math.min(i, j), Math.max(i, j) + 1)
   }
+  const spanAll = (layerList: unknown[]): string[] => {
+    const indices = layerList
+      .map((l) => layers.indexOf(layerOf(l)))
+      .filter((index) => index >= 0)
+    if (indices.length < 2) return layers
+    return layers.slice(Math.min(...indices), Math.max(...indices) + 1)
+  }
 
   // ---- plated holes -----------------------------------------------------
   for (const el of all("pcb_plated_hole")) {
@@ -191,6 +217,7 @@ export const extractPcbModel = (circuitJson: El[]): PcbModel => {
         break
       case "oval":
       case "pill":
+      case "rotated_pill":
         poly = pillPoly(el.x, el.y, el.outer_width, el.outer_height, rot)
         break
       case "circular_hole_with_rect_pad":
@@ -209,7 +236,16 @@ export const extractPcbModel = (circuitJson: El[]): PcbModel => {
     const info = padLabel(el)
     for (const layer of layers)
       addCopper({ id: `${el.pcb_plated_hole_id}:${layer}`, layer, kind: "pad", polygon: poly, net: info.net })
-    barrels.push({ id: el.pcb_plated_hole_id, x: el.x, y: el.y, holeDiameter: hole, layers: [...layers], net: info.net })
+    const barrelX = el.x + (Number.isFinite(el.hole_offset_x) ? el.hole_offset_x : 0)
+    const barrelY = el.y + (Number.isFinite(el.hole_offset_y) ? el.hole_offset_y : 0)
+    barrels.push({
+      id: el.pcb_plated_hole_id,
+      x: barrelX,
+      y: barrelY,
+      holeDiameter: hole,
+      layers: [...layers],
+      net: info.net,
+    })
     pads.push({
       id: el.pcb_plated_hole_id,
       label: info.label,
@@ -234,7 +270,7 @@ export const extractPcbModel = (circuitJson: El[]): PcbModel => {
   for (const el of all("pcb_via")) {
     const viaLayers =
       Array.isArray(el.layers) && el.layers.length >= 2
-        ? span(layerOf(el.layers[0]), layerOf(el.layers[el.layers.length - 1]))
+        ? spanAll(el.layers)
         : span(layerOf(el.from_layer ?? "top"), layerOf(el.to_layer ?? "bottom"))
     const net = netOfKey(el.subcircuit_connectivity_map_key) ?? netNameById.get(el.source_net_id)
     addVia(el.pcb_via_id, el.x, el.y, el.outer_diameter ?? 0.6, el.hole_diameter ?? 0.3, viaLayers, net)
