@@ -4,7 +4,7 @@
  */
 import { createReadStream, existsSync, statSync } from "node:fs"
 import { readFile } from "node:fs/promises"
-import { extname, join, normalize, sep } from "node:path"
+import { extname, join, normalize, resolve, sep } from "node:path"
 import { Readable } from "node:stream"
 import { EXAMPLES } from "../src/lib/examples"
 import type { AppConfig } from "./config"
@@ -126,10 +126,17 @@ export const createApp = (config: AppConfig) => {
 
   const staticFile = (path: string): Response => {
     if (!config.uiDir) return err("Not found", 404)
-    const rel = normalize(decodeURIComponent(path)).replace(/^([/\\])+/, "")
-    let file = join(config.uiDir, rel || "index.html")
-    if (!file.startsWith(config.uiDir + sep) && file !== config.uiDir) return err("Not found", 404)
-    if (!existsSync(file) || statSync(file).isDirectory()) file = join(config.uiDir, "index.html")
+    let decoded: string
+    try {
+      decoded = decodeURIComponent(path)
+    } catch {
+      return err("Invalid path", 400)
+    }
+    const uiRoot = resolve(config.uiDir)
+    const rel = normalize(decoded).replace(/^([/\\])+/, "")
+    let file = resolve(uiRoot, rel || "index.html")
+    if (!file.startsWith(uiRoot + sep) && file !== uiRoot) return err("Not found", 404)
+    if (!existsSync(file) || statSync(file).isDirectory()) file = join(uiRoot, "index.html")
     if (!existsSync(file)) return err("The UI has not been built. Run `bun run build`.", 500)
     return fileResponse(file, file.endsWith("index.html") ? { "cache-control": "no-cache" } : {})
   }

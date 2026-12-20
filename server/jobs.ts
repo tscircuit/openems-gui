@@ -86,8 +86,9 @@ export const createJobs = (config: AppConfig, engines: EngineManager) => {
 
   const getJob = (id: string, since = 0) => {
     if (!isSafeId(id)) return null
+    const start = Number.isFinite(since) ? Math.max(0, Math.floor(since)) : 0
     const lj = live.get(id)
-    if (lj) return { meta: lj.meta, log: lj.log.slice(since), logLength: lj.log.length }
+    if (lj) return { meta: lj.meta, log: lj.log.slice(start), logLength: lj.log.length }
     const meta = readMeta(id)
     if (!meta) return null
     let log: string[] = []
@@ -95,7 +96,7 @@ export const createJobs = (config: AppConfig, engines: EngineManager) => {
       log = readFileSync(join(jobDir(id), "log.txt"), "utf8").split("\n")
       if (log[log.length - 1] === "") log.pop()
     } catch {}
-    return { meta, log: log.slice(since), logLength: log.length }
+    return { meta, log: log.slice(start), logLength: log.length }
   }
 
   const jobFile = (id: string, name: string): string | null => {

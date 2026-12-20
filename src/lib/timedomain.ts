@@ -25,7 +25,8 @@ export interface StepResponse {
 /** In-place radix-2 FFT (inverse when `inverse` is set, without the 1/N factor). */
 export const fft = (re: Float64Array, im: Float64Array, inverse = false): void => {
   const n = re.length
-  if (n & (n - 1)) throw new Error("fft length must be a power of two")
+  if (n === 0 || n & (n - 1)) throw new Error("fft length must be a positive power of two")
+  if (im.length !== n) throw new Error("fft real and imaginary arrays must have the same length")
   for (let i = 1, j = 0; i < n; i++) {
     let bit = n >> 1
     for (; j & bit; bit >>= 1) j ^= bit
@@ -153,7 +154,10 @@ export const stepResponse = (s: Spectrum, opts: { riseTimePs?: number; tMaxPs?: 
 
 /** First time (ps) at which the curve crosses `level`, linearly interpolated; null if it never does. */
 export const crossingTime = (t: number[], v: number[], level: number): number | null => {
-  for (let i = 1; i < v.length; i++) {
+  const n = Math.min(t.length, v.length)
+  if (n === 0) return null
+  if (v[0] === level) return t[0]
+  for (let i = 1; i < n; i++) {
     const a = v[i - 1]
     const b = v[i]
     if ((a < level && b >= level) || (a > level && b <= level)) return t[i - 1] + ((level - a) / (b - a)) * (t[i] - t[i - 1])
@@ -166,6 +170,7 @@ export const stepDelayPs = (r: StepResponse): number | null => (Math.abs(r.final
 
 /** 10–90 % rise time (ps) of a step response. */
 export const riseTime1090Ps = (r: StepResponse): number | null => {
+  if (Math.abs(r.final) < 1e-3) return null
   const a = crossingTime(r.t, r.v, 0.1 * r.final)
   const b = crossingTime(r.t, r.v, 0.9 * r.final)
   return a === null || b === null ? null : b - a
