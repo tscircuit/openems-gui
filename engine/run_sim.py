@@ -100,10 +100,14 @@ def build(sim, excite_port, capabilities):
     mesh.AddLine("y", sim["mesh"]["y"])
     mesh.AddLine("z", sim["mesh"]["z"])
 
-    sub = sim["substrate"]
-    if sub["epsilon"] > 1.0 or sub["kappa"] > 0:
-        substrate = CSX.AddMaterial("substrate", epsilon=sub["epsilon"], kappa=sub["kappa"])
-        substrate.AddBox(sub["start"], sub["stop"], priority=1)
+    # The enclosing box also supplies the board bounds for field views.
+    # Never fill it over the individual plies, including air gaps.
+    envelope = sim["substrate"]
+    for i, sub in enumerate(envelope.get("layers", [envelope])):
+        if sub["epsilon"] > 1.0 or sub["kappa"] > 0:
+            name = f"substrate_{i + 1}" if "layers" in envelope else "substrate"
+            substrate = CSX.AddMaterial(name, epsilon=sub["epsilon"], kappa=sub["kappa"])
+            substrate.AddBox(sub["start"], sub["stop"], priority=1)
 
     cu = sim["copper"]
     if cu["model"] == "sheet":

@@ -1,0 +1,10 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`the configuration panel shows imported values and keeps manual overrides separate 1`] = `
+"<label class="check">
+<input type="checkbox" checked=""/>Use imported board stackup</label>
+<div class="hint">1.4638 mm between outer copper sheets. Copper and mask thicknesses are excluded.<div>1. 0.0994 mm · εr 4.1 · tan δ 0.015</div>
+<div>2. 1.265 mm · εr 4.42 · tan δ 0</div>
+<div>3. 0.0994 mm · εr 4.1 · tan δ 0.015</div>
+</div>"
+`;

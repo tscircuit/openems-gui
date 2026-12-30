@@ -10,6 +10,7 @@ import {
   tessellateBulgeRing,
   unionBBox,
 } from "./geom"
+import { readStackup } from "./stackup"
 import type { Barrel, ComponentInfo, CopperShape, Pad, PcbModel } from "./types"
 
 type El = Record<string, any>
@@ -167,7 +168,13 @@ export const extractPcbModel = (circuitJson: El[]): PcbModel => {
     const m = /^inner(\d+)$/.exec(l)
     if (m) numLayers = Math.max(numLayers, Number(m[1]) + 2)
   }
-  const layers = layerNames(numLayers)
+  const stacks = all("pcb_stackup").filter((s) => boardEl?.pcb_board_id && s.pcb_board_id === boardEl.pcb_board_id)
+  const raw = stacks.length === 1 ? stacks[0].layers : undefined
+  const count = Array.isArray(raw) ? raw.filter((l) => l?.layer_type === "copper").length : 0
+  const names = layerNames(boardEl?.num_layers ? numLayers : Math.max(numLayers, count))
+  const stack = readStackup(raw, names)
+  if (stacks.length && !stack) warnings.push("Invalid or ambiguous pcb_stackup. Using evenly spaced copper and a uniform substrate.")
+  const layers = stack ? names : layerNames(numLayers)
   const thickness = Number(boardEl?.thickness) > 0 ? Number(boardEl.thickness) : 1.6
   const layerZ: Record<string, number> = {}
   layers.forEach((l, i) => {
@@ -344,7 +351,8 @@ export const extractPcbModel = (circuitJson: El[]): PcbModel => {
   return {
     board: { ...bounds, thickness, material: boardEl?.material ?? "fr4", outline },
     layers,
-    layerZ,
+    layerZ: stack?.layerZ ?? layerZ,
+    dielectrics: stack?.dielectrics,
     copper,
     barrels,
     pads,

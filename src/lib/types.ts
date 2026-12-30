@@ -42,12 +42,21 @@ export interface ComponentInfo {
   passive?: { kind: "R" | "C" | "L"; value: number; display: string }
 }
 
+/** A dielectric ply between sheet conductors. z coordinates are in mm. */
+export interface Dielectric {
+  z0: number
+  z1: number
+  epsR?: number
+  tanD?: number
+}
+
 export interface PcbModel {
   board: BBox & { thickness: number; material: string; outline?: Pt[] }
   /** top → bottom */
   layers: string[]
-  /** z of each copper layer; bottom = 0, top = thickness */
+  /** Default elevation in mm. Top is the sum of dielectric thicknesses on a stacked board. */
   layerZ: Record<string, number>
+  dielectrics?: Dielectric[]
   copper: CopperShape[]
   barrels: Barrel[]
   pads: Pad[]
@@ -85,6 +94,8 @@ export interface SimConfig {
   fStartGHz: number
   fStopGHz: number
   freqPoints: number
+  /** Use the imported stack unless the user selects a uniform substrate. */
+  useStackup?: boolean
   epsR: number
   tanD: number
   thickness: number
@@ -153,6 +164,13 @@ export interface SimDump {
   max_frames?: number
 }
 
+export interface SimSubstrate {
+  epsilon: number
+  kappa: number
+  start: [number, number, number]
+  stop: [number, number, number]
+}
+
 /** The self-contained job description consumed by engine/run_sim.py */
 export interface SimInput {
   version: 1
@@ -164,7 +182,8 @@ export interface SimInput {
   max_timesteps: number
   boundaries: [Boundary, Boundary, Boundary, Boundary, Boundary, Boundary]
   mesh: { x: number[]; y: number[]; z: number[] }
-  substrate: { epsilon: number; kappa: number; start: [number, number, number]; stop: [number, number, number] }
+  /** With layers, the parent box is just the board envelope. */
+  substrate: SimSubstrate & { layers?: SimSubstrate[] }
   copper: { model: "pec" | "sheet"; conductivity: number; thickness_m: number }
   polygons: Array<{ z: number; points: [number, number][] }>
   vias: Array<{ x: number; y: number; z0: number; z1: number; radius: number }>

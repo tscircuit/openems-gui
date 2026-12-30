@@ -1,6 +1,6 @@
 import { type BBox, type Pt, bboxIntersects, clipPolygonToRect, decomposeWithHoles, pointInPolygon, polygonArea, unionBBox } from "./geom"
 import { type LineSpec, fillMesh, mergeLines, minCell } from "./mesh"
-import type { BuildResult, FieldDumpConfig, Pad, PcbModel, PortDef, SimConfig, SimDump, SimInput, SimLumped, SimPortGeom } from "./types"
+import type { BuildResult, FieldDumpConfig, Pad, PcbModel, PortDef, SimConfig, SimDump, SimInput, SimLumped, SimPortGeom, SimSubstrate } from "./types"
 
 const C0 = 299792458
 const EPS0 = 8.854187817e-12
@@ -50,7 +50,7 @@ export const defaultConfig = (model: PcbModel): SimConfig => {
     modelPassives: true,
     ports: [],
     nf2ff: { enabled: false, freqGHz: 2.4 },
-    fields: defaultFields(model.board.thickness),
+    fields: defaultFields(model.dielectrics ? model.layerZ.top : model.board.thickness),
     region: null,
     threads: 0,
   }
@@ -94,7 +94,8 @@ export const copperAt = (model: PcbModel, config: Pick<SimConfig, "groundPlaneLa
   return false
 }
 
-export const layerZMap = (model: PcbModel, thickness: number): Record<string, number> => {
+export const layerZMap = (model: PcbModel, thickness: number, useStackup = true): Record<string, number> => {
+  if (useStackup && model.dielectrics) return { ...model.layerZ }
   const z: Record<string, number> = {}
   model.layers.forEach((l, i) => {
     z[l] = model.layers.length > 1 ? thickness * (1 - i / (model.layers.length - 1)) : thickness
@@ -107,11 +108,13 @@ export const buildSimulation = (model: PcbModel, config: SimConfig): BuildResult
   const warnings: string[] = []
   const fail = (): BuildResult => ({ input: null, preview: null, errors, warnings, stats: null, ports: [], lumped: [] })
 
+  const plies = config.useStackup === false ? undefined : model.dielectrics
+  const thickness = plies ? model.layerZ.top : config.thickness
   const fStart = config.fStartGHz * 1e9
   const fStop = config.fStopGHz * 1e9
   if (!(fStop > 0) || !(fStart >= 0) || fStop <= fStart) errors.push("Frequency range is invalid: stop must be greater than start.")
   if (!(config.epsR >= 1)) errors.push("Substrate εr must be ≥ 1.")
-  if (!(config.thickness > 0)) errors.push("Substrate thickness must be positive.")
+  if (!(thickness > 0)) errors.push("Substrate thickness must be positive.")
   if (!(config.meshRes > 0)) errors.push("Copper mesh resolution must be positive.")
   if (!(config.marginXY > 0) || !(config.marginZ > 0)) errors.push("Air margins must be positive.")
   if (errors.length) return fail()
@@ -130,7 +133,7 @@ export const buildSimulation = (model: PcbModel, config: SimConfig): BuildResult
       return fail()
     }
   }
-  const zOf = layerZMap(model, config.thickness)
+  const zOf = layerZMap(model, thickness, config.useStackup)
   const inRegion = (x: number, y: number) => x >= region.minX - 1e-9 && x <= region.maxX + 1e-9 && y >= region.minY - 1e-9 && y <= region.maxY + 1e-9
 
   // ---- copper polygons --------------------------------------------------
@@ -307,7 +310,8 @@ export const buildSimulation = (model: PcbModel, config: SimConfig): BuildResult
   // ---- mesh -------------------------------------------------------------
   const lambdaMin = (C0 / fStop) * 1e3 // mm, in air
   const airMax = lambdaMin / config.cellsPerWavelength
-  const subMax = airMax / Math.sqrt(config.epsR)
+  const maxEps = plies?.reduce((max, layer) => Math.max(max, layer.epsR ?? config.epsR), 1) ?? config.epsR
+  const subMax = airMax / Math.sqrt(maxEps)
   const res = Math.min(config.meshRes, subMax)
   const edgeCells = config.boundary === "PML_8" ? 12 : 4
   const marginMaxXY = Math.min(airMax, config.marginXY / edgeCells)
@@ -325,7 +329,7 @@ export const buildSimulation = (model: PcbModel, config: SimConfig): BuildResult
     minY: region.minY - config.marginXY,
     maxY: region.maxY + config.marginXY,
     minZ: -config.marginZ,
-    maxZ: config.thickness + config.marginZ,
+    maxZ: thickness + config.marginZ,
   }
   const axis = (lines: LineSpec[], lo: number, hi: number, rLo: number, rHi: number, fLo: number, fHi: number) => {
     const fixed = mergeLines(
@@ -345,21 +349,24 @@ export const buildSimulation = (model: PcbModel, config: SimConfig): BuildResult
   const meshX = axis(xs, box.minX, box.maxX, region.minX, region.maxX, fine.minX, fine.maxX)
   const meshY = axis(ys, box.minY, box.maxY, region.minY, region.maxY, fine.minY, fine.maxY)
 
-  const layerZs = Array.from(new Set(model.layers.map((l) => zOf[l]))).sort((a, b) => a - b)
+  // A dielectric boundary can be present even without a conductor on it.
+  const interfaces = new Set([0, ...model.layers.map((l) => zOf[l])])
+  for (const ply of plies ?? []) interfaces.add(ply.z1)
+  const zStack = [...interfaces].sort((a, b) => a - b)
   const zFixed: number[] = [box.minZ, box.maxZ]
-  if (layerZs.length === 1) zFixed.push(0)
-  const zStack = layerZs.length === 1 ? [0, layerZs[0]] : layerZs
   for (let i = 0; i < zStack.length; i++) {
     zFixed.push(zStack[i])
     if (i + 1 < zStack.length) {
       const gap = zStack[i + 1] - zStack[i]
-      const n = Math.max(1, Math.round((config.substrateCells * gap) / config.thickness))
+      let n = Math.max(1, Math.round((config.substrateCells * gap) / thickness))
+      // An even number of cells keeps the pulse movie inside the top ply.
+      if (plies && config.fields?.time && i === zStack.length - 2 && n % 2) n++
       for (let k = 1; k < n; k++) zFixed.push(zStack[i] + (gap * k) / n)
     }
   }
   const meshZ = fillMesh(
     Array.from(new Set(zFixed.map((z) => +z.toFixed(6)))),
-    (z) => (z < 0 || z > config.thickness ? marginMaxZ : config.thickness),
+    (z) => (z < 0 || z > thickness ? marginMaxZ : thickness),
     1.4,
   )
 
@@ -384,7 +391,7 @@ export const buildSimulation = (model: PcbModel, config: SimConfig): BuildResult
     const h = Math.max(0, fd.height)
     const padXY = Math.min(config.marginXY * 0.5, Math.max(h, res))
     const lo: [number, number, number] = [region.minX - padXY, region.minY - padXY, Math.max(box.minZ, -h)]
-    const hi: [number, number, number] = [region.maxX + padXY, region.maxY + padXY, Math.min(box.maxZ, config.thickness + h)]
+    const hi: [number, number, number] = [region.maxX + padXY, region.maxY + padXY, Math.min(box.maxZ, thickness + h)]
     const count = (lines: number[], a: number, b: number) => lines.filter((v) => v >= a - 1e-9 && v <= b + 1e-9).length
     const nxy = count(meshX, lo[0], hi[0]) * count(meshY, lo[1], hi[1])
     if (fd.frequency) {
@@ -397,7 +404,7 @@ export const buildSimulation = (model: PcbModel, config: SimConfig): BuildResult
       dumpPoints.volume = Math.ceil(nxy / (sub * sub)) * nz
     }
     if (fd.time) {
-      // halfway between the top copper layer and the next conductor (or the board bottom) below it
+      // Halfway from the top copper to the first material interface below it.
       const top = zStack[zStack.length - 1]
       const below = zStack.length > 1 ? zStack[zStack.length - 2] : 0
       const zPlane = +((top + below) / 2).toFixed(6)
@@ -414,6 +421,15 @@ export const buildSimulation = (model: PcbModel, config: SimConfig): BuildResult
       `The E-field movie could write up to ${(movieTempBytes / 1e9).toFixed(1)} GB of temporary data if the run uses all ${Math.round(config.maxTimesteps).toLocaleString()} timesteps. Lower the maximum timesteps or switch the movie off.`,
     )
 
+  const slab = (z0: number, z1: number, epsilon = config.epsR, tanD = config.tanD): SimSubstrate => ({
+    epsilon,
+    kappa: tanD * 2 * Math.PI * f0 * EPS0 * epsilon,
+    start: [region.minX, region.minY, z0],
+    stop: [region.maxX, region.maxY, z1],
+  })
+  const substrate: SimInput["substrate"] = slab(0, thickness)
+  if (plies) substrate.layers = plies.map((p) => slab(p.z0, p.z1, p.epsR, p.tanD))
+
   const input: SimInput = {
     version: 1,
     unit: 1e-3,
@@ -424,12 +440,7 @@ export const buildSimulation = (model: PcbModel, config: SimConfig): BuildResult
     max_timesteps: Math.round(config.maxTimesteps),
     boundaries: [config.boundary, config.boundary, config.boundary, config.boundary, config.boundary, config.boundary],
     mesh: { x: round(meshX), y: round(meshY), z: round(meshZ) },
-    substrate: {
-      epsilon: config.epsR,
-      kappa: config.tanD * 2 * Math.PI * f0 * EPS0 * config.epsR,
-      start: [region.minX, region.minY, 0],
-      stop: [region.maxX, region.maxY, config.thickness],
-    },
+    substrate,
     copper: { model: config.copperModel, conductivity: config.copperConductivity, thickness_m: config.copperThicknessUm * 1e-6 },
     polygons,
     vias,

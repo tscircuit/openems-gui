@@ -76,7 +76,8 @@ const newId = () => `port-${Date.now().toString(36)}-${portSeq++}`
 
 export function ConfigPanel({ model, config, setConfig, built, selection, pickingSecondPad, setPickingSecondPad, openMesh }: Props) {
   const set = (patch: Partial<SimConfig>) => setConfig({ ...config, ...patch })
-  const fields = config.fields ?? defaultFields(config.thickness)
+  const plies = config.useStackup === false ? undefined : model.dielectrics
+  const fields = config.fields ?? defaultFields(plies ? model.layerZ.top : config.thickness)
   const setFields = (patch: Partial<SimConfig["fields"]>) => set({ fields: { ...fields, ...patch } })
   const [freqText, setFreqText] = useState(fields.freqsGHz.join(", "))
   useEffect(() => {
@@ -210,28 +211,48 @@ export function ConfigPanel({ model, config, setConfig, built, selection, pickin
       </Section>
 
       <Section title="Substrate & copper">
-        <label className="field">
-          <span>Material</span>
-          <select
-            value={preset}
-            onChange={(e) => {
-              const p = SUBSTRATE_PRESETS[e.target.value]
-              if (p) set({ epsR: p.epsR, tanD: p.tanD })
-            }}
-          >
-            {Object.entries(SUBSTRATE_PRESETS).map(([k, p]) => (
-              <option key={k} value={k}>
-                {p.label}
-              </option>
+        {model.dielectrics && (
+          <label className="check">
+            <input type="checkbox" checked={!!plies} onChange={(e) => set({ useStackup: e.target.checked })} />
+            Use imported board stackup
+          </label>
+        )}
+        {plies && (
+          <div className="hint">
+            {model.layerZ.top} mm between outer copper sheets. Copper and mask thicknesses are excluded.
+            {plies.map((p, index) => (
+              <div key={p.z0}>
+                {index + 1}. {+(p.z1 - p.z0).toFixed(6)} mm · εr {p.epsR ?? config.epsR} · tan δ {p.tanD ?? config.tanD}
+              </div>
             ))}
-            {preset === "custom" && <option value="custom">Custom</option>}
-          </select>
-        </label>
-        <div className="grid3">
-          <Num label="εr" value={config.epsR} min={1} onChange={(v) => set({ epsR: v })} />
-          <Num label="tan δ" value={config.tanD} min={0} onChange={(v) => set({ tanD: v })} />
-          <Num label="Thickness" unit="mm" value={config.thickness} min={0} onChange={(v) => set({ thickness: v })} />
-        </div>
+          </div>
+        )}
+        {(!plies || plies.some((p) => p.epsR == null || p.tanD == null)) && (
+          <>
+            <label className="field">
+              <span>{plies ? "Fallback material" : "Material"}</span>
+              <select
+                value={preset}
+                onChange={(e) => {
+                  const p = SUBSTRATE_PRESETS[e.target.value]
+                  if (p) set({ epsR: p.epsR, tanD: p.tanD })
+                }}
+              >
+                {Object.entries(SUBSTRATE_PRESETS).map(([k, p]) => (
+                  <option key={k} value={k}>
+                    {p.label}
+                  </option>
+                ))}
+                {preset === "custom" && <option value="custom">Custom</option>}
+              </select>
+            </label>
+            <div className={plies ? "grid2" : "grid3"}>
+              <Num label="εr" value={config.epsR} min={1} onChange={(v) => set({ epsR: v })} />
+              <Num label="tan δ" value={config.tanD} min={0} onChange={(v) => set({ tanD: v })} />
+              {!plies && <Num label="Thickness" unit="mm" value={config.thickness} min={0} onChange={(v) => set({ thickness: v })} />}
+            </div>
+          </>
+        )}
         <label className="field">
           <span>Copper model</span>
           <select value={config.copperModel} onChange={(e) => set({ copperModel: e.target.value as SimConfig["copperModel"] })}>

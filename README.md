@@ -121,7 +121,8 @@ at 44–45 Ω on this mesh rather than the 49 Ω of the closed-form formula.
 
 | Circuit JSON | openEMS model |
 | --- | --- |
-| `pcb_board` (size, thickness, `num_layers`) | substrate box; copper layers evenly spaced through the thickness |
+| `pcb_board` (size, thickness, `num_layers`) | substrate bounds and uniform spacing when no stackup is available |
+| `pcb_stackup` | sheet elevations and individual dielectric boxes for the matching board |
 | `pcb_smtpad`, `pcb_plated_hole`, `pcb_trace`, `pcb_via`, `pcb_copper_pour` | zero-thickness copper polygons per layer (PEC or lossy conducting sheet); pour cut-outs are honoured |
 | via and plated-hole barrels | PEC cylinders plus a wire on a mesh line |
 | two-pad `simple_resistor` / `simple_capacitor` / `simple_inductor` | lumped R / C / L between the facing pad edges (optional); 0 Ω becomes a copper bridge |
@@ -130,6 +131,20 @@ at 44–45 Ω on this mesh rather than the 49 Ω of the closed-form formula.
 Recorded fields are relative, not absolute (the excitation amplitude is arbitrary), are sub-sampled to at
 most about 250 000 points per frequency, and are stored with 16-bit resolution. The time-domain recording
 is written for the whole run, so a long-ringing simulation produces a lot of temporary data.
+
+The importer matches `pcb_stackup.pcb_board_id` to the board. It reads the copper
+names in top-to-bottom order and adds the intervening dielectric thicknesses in mm,
+including multiple plies in the same gap. Copper is a sheet and the mask is omitted.
+For example, two 0.0994 mm prepregs and a 1.265 mm core give 1.4638 mm
+between the outer sheets. The first inner plane sits 0.0994 mm below the top.
+The nominal finished board thickness does not stretch these gaps.
+
+Each ply gets a separate material box and mesh boundaries. The scalar
+`relative_permittivity` and `loss_tangent` are used where supplied. Missing
+values come from **Fallback material**. Frequency tables are not interpolated.
+Uncheck **Use imported board stackup** to try a uniform board with your own
+thickness. Missing stacks keep the previous behavior. Ambiguous stacks, missing
+gaps and invalid layer sequences give an import warning and use the uniform model.
 
 Limits worth knowing: copper has no thickness, dielectric loss uses a constant conductivity fitted at the
 band centre, custom board outlines are simulated as their bounding rectangle, solder mask is ignored, and
